@@ -270,9 +270,13 @@ namespace articulus::simd::detail
 
         void clear_crba_subtree_forces()
         {
+            const int total = subtree_total();
+            if (total == 0) {
+                return;
+            }
             SpatialForce<value_type>* begin
-                = &storage->subtree_force[0] + static_cast<std::size_t>(slot) * subtree_total();
-            for (int index = 0; index < subtree_total(); ++index) {
+                = storage->subtree_force.data() + static_cast<std::size_t>(slot) * total;
+            for (int index = 0; index < total; ++index) {
                 begin[index] = SpatialForce<value_type> { };
             }
         }
@@ -300,7 +304,10 @@ namespace articulus::simd::detail
         void minv_clear(T*)
         {
             const std::size_t count = static_cast<std::size_t>(model.nv()) * model.nv();
-            value_type* block = &storage->minv[0] + static_cast<std::size_t>(slot) * count;
+            if (count == 0) {
+                return;
+            }
+            value_type* block = storage->minv.data() + static_cast<std::size_t>(slot) * count;
             for (std::size_t index = 0; index < count; ++index) {
                 block[index] = value_type { };
             }
@@ -314,12 +321,12 @@ namespace articulus::simd::detail
 
         value_type* minv_block()
         {
-            return &storage->minv[0] + static_cast<std::size_t>(slot) * model.nv() * model.nv();
+            return storage->minv.data() + static_cast<std::size_t>(slot) * model.nv() * model.nv();
         }
 
         const value_type* minv_block() const
         {
-            return &storage->minv[0] + static_cast<std::size_t>(slot) * model.nv() * model.nv();
+            return storage->minv.data() + static_cast<std::size_t>(slot) * model.nv() * model.nv();
         }
 
         // Write a packed nv x nv block out in the batch layout.
@@ -443,12 +450,14 @@ namespace articulus::simd::detail
 
         value_type* dtau_dq_block()
         {
-            return &storage->dtau_dq[0] + static_cast<std::size_t>(slot) * model.nv() * model.nv();
+            return storage->dtau_dq.data()
+                + static_cast<std::size_t>(slot) * model.nv() * model.nv();
         }
 
         value_type* dtau_dv_block()
         {
-            return &storage->dtau_dv[0] + static_cast<std::size_t>(slot) * model.nv() * model.nv();
+            return storage->dtau_dv.data()
+                + static_cast<std::size_t>(slot) * model.nv() * model.nv();
         }
 
         void store_rnea_mass_entry(int row, int k, value_type value) const
