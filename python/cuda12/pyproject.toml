@@ -43,9 +43,9 @@ ARTICULUS_BUILD_PYTHON = "ON"
 ARTICULUS_PYTHON_CUDA_PACKAGE = "articulus_cuda12"
 ARTICULUS_BUILD_CUDA = "ON"
 ARTICULUS_CUDA_STATIC_RUNTIME = "ON"   # no libcudart in the wheel: only the driver is needed
-# SASS for Ampere (RTX 30) and Blackwell (RTX 50), plus compute_80 PTX (JIT-cached by the driver on
-# A100, Ada, Hopper and newer GPUs) to keep the wheel under PyPI's 100 MiB file limit.
-CMAKE_CUDA_ARCHITECTURES = "86-real;120-real;80-virtual"
+# compute_80 PTX (JIT-compiled and cached persistently by the NVIDIA driver on Ampere, Ada, Hopper,
+# Blackwell, and newer GPUs) to keep the wheel well under PyPI's 100 MiB file limit.
+CMAKE_CUDA_ARCHITECTURES = "80-virtual"
 CMAKE_CUDA_FLAGS = "--compress-mode=size --threads 0"
 ARTICULUS_INSTALL = "OFF"
 ARTICULUS_BUILD_TESTS = "OFF"
