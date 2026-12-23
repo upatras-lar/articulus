@@ -3,7 +3,7 @@
 All notable changes to Articulus are recorded here. Versions follow [Semantic Versioning](https://semver.org);
 until 1.0 a minor version may change the API.
 
-## 0.1.0 (2026-12-22)
+## 0.1.0 (2026-12-23)
 
 The first public release: a rigid-body dynamics and kinematics library whose algorithms are written once, in a
 header-only template core, and run on one robot (scalar CPU), on SIMD-packed batches (AVX2), and on thousands of
@@ -132,7 +132,8 @@ robots on the GPU (CUDA).
   parameters; `out=` buffers, `clear_traced_objects_cache` / `clear_parameter_overrides`, `at.cuda_graph` capture
   and `torch.compile(fullgraph=True)` support. Data never moves between devices behind the caller's back.
 - `articulus.jax`: native XLA FFI custom calls (`jax.ffi`) on CPU SIMD and CUDA with zero build-time JAX
-  dependency (vendored header-only XLA FFI ABI in `third_party/xla_ffi`), composable with `jax.jit`, `jax.vmap`,
+  dependency (vendored header-only XLA FFI v0.1 ABI in `third_party/xla_ffi`, compatible with JAX 0.6+
+  across Python 3.10–3.14), composable with `jax.jit`, `jax.vmap`,
   `jax.jvp`, `jax.vjp`, `jax.grad`, `jax.jacfwd`, `jax.jacrev`, `jax.lax.scan`, `jax.checkpoint`, and
   `jax.shard_map`; automatic multi-tangent `TangentGroup` lowering under `vmap(jvp)` / `jacfwd`; Lie-group PyTrees
   (`SE3`, `SO3`, `SE2`, `Configuration`); pure functional per-robot parameters, dense RNEA/ABA derivatives,
@@ -142,10 +143,10 @@ robots on the GPU (CUDA).
 ### Documentation and tooling
 
 - Browser viewer (`articulus::viz` in C++ and `articulus.viz` in Python) for single- and multi-robot scenes.
-- Documentation website (14 tutorials including PyTorch and JAX, guides, core concepts, math lessons, algorithms
-  & references overview, C++ and Python API reference), *Mathematics and Algorithms* and *Implementation Guide*
-  (PDF), 11 unified examples across C++, Python, PyTorch and JAX (including linear vs. physically-consistent
-  Log-Cholesky system identification), and a Doxygen reference.
+- Documentation website (tutorials including PyTorch, JAX, and CUDA, guides, core concepts, math lessons,
+  algorithms & references overview, C++ and Python API reference), *Mathematics and Algorithms* and
+  *Implementation Guide* (PDF), unified examples across C++, Python, PyTorch and JAX (including linear vs.
+  physically-consistent Log-Cholesky system identification), and a Doxygen reference.
 - Tests: standalone physical-law invariants (`physics`), empty/zero-DoF/massless edge models
   (`degenerate_models`), full-joint-type parity across core, SIMD, and CUDA (`all_joints`), finite-difference and
   adjoint checks, unified backend parity oracles (`tests/support/parity/`), comprehensive zero-allocation checks
