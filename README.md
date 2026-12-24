@@ -22,6 +22,7 @@
   <a href="https://lar.upatras.gr/articulus/getting-started/quickstart/">Quickstart</a> ·
   <a href="https://lar.upatras.gr/articulus/benchmarks/">Benchmarks</a> ·
   <a href="https://youtu.be/jFX26gHlG_Y">Video</a> ·
+  <a href="https://arxiv.org/abs/2612.38728">Paper</a> ·
   <a href="https://lar.upatras.gr/articulus/articulus_math.pdf">Math PDF</a> ·
   <a href="https://lar.upatras.gr/articulus/articulus_implementation.pdf">Implementation PDF</a>
 </p>
@@ -280,9 +281,19 @@ of the University of Patras by:
 
 ## Citing
 
-If you use Articulus in your work, please cite it as
+If you use Articulus in your work, please cite the accompanying paper and/or the software repository:
 
 ```bibtex
+@misc{chatzilygeroudis2026analytical,
+  author        = {Chatzilygeroudis, Konstantinos},
+  title         = {{Analytical Differentiation of Rigid-Body Dynamics: A Tutorial with Articulus}},
+  year          = {2026},
+  eprint        = {2612.38728},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.RO},
+  url           = {https://arxiv.org/abs/2612.38728}
+}
+
 @misc{chatzilygeroudis2026articulus,
   author       = {Chatzilygeroudis, Konstantinos},
   title        = {{Articulus Dynamics: A Dependency-Light Rigid-Body Dynamics Library for Scalar CPU, SIMD, and CUDA}},
