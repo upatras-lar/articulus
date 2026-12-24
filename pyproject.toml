@@ -7,12 +7,24 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "articulus"
 version = "0.1.0"
-description = "Rigid-body dynamics (kinematics, Jacobians, center of mass, RNEA, ABA, CRBA, analytical derivatives) with scalar and SIMD-batched execution"
+description = "Fast rigid-body dynamics, contacts, and analytical derivatives for scalar CPU, SIMD batches, CUDA, PyTorch, and JAX"
 readme = "python/README.md"
 license = { text = "BSD-3-Clause" }
 authors = [{ name = "Konstantinos Chatzilygeroudis", email = "costashatz@upatras.gr" }]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.22"]
+keywords = [
+    "robotics",
+    "rigid-body-dynamics",
+    "differentiable-physics",
+    "kinematics",
+    "pytorch",
+    "jax",
+    "cuda",
+    "simd",
+    "urdf",
+    "mjcf",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "License :: OSI Approved :: BSD License",

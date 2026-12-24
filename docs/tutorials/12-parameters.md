@@ -214,6 +214,9 @@ batch and their gradients are automatically summed across all robots in `backwar
 --8<-- "docs/tutorials/code/13_parameters.py:torch_diff"
 ```
 
+The same parameter keyword arguments work functionally in JAX (`articulus.jax`) and compose directly
+with `jax.vmap` and `jax.grad` ([Tutorial 10](10-jax.md#domain-randomization-vmap-and-forward-mode-jacfwd)).
+
 ## Next
 
 - [Tutorial 13](13-viewer.md): the browser viewer.

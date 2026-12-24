@@ -28,11 +28,13 @@ def loss(q, v, tau):
 dq, dv, dtau = jax.grad(loss, argnums=(0, 1, 2))(q, v, tau)
 ```
 
-- **Install JAX separately** (`pip install "articulus[jax]"` for CPU, or
-  `pip install "articulus[cuda13]" "jax[cuda13]"` / `cuda12` for GPU — or `jax[cuda13-local]` with a
-  system CUDA toolkit).
-  Requires `jax >= 0.4.35` (typed XLA FFI API). `import articulus` never imports `jax`, and Articulus
-  builds with zero build-time dependency on JAX or XLA libraries.
+- **Install JAX separately:** `articulus.jax` and its CPU/CUDA XLA FFI handlers are already bundled
+  in `articulus` (and `articulus[cuda13]` / `articulus[cuda12]` for GPU), so plain
+  `pip install articulus` works if `jax >= 0.4.35` is already installed. Otherwise install CPU JAX
+  via the convenience extra `pip install "articulus[jax]"`, or GPU JAX via
+  `pip install "articulus[cuda13]" "jax[cuda13]"` (or `cuda12`; `jax[cuda13-local]` with a system
+  CUDA toolkit). `import articulus` never imports `jax`, and Articulus builds with zero build-time
+  dependency on JAX or XLA libraries.
 - **Shapes:** both unbatched `(dims,)` and arbitrarily batched `(*batch, dims)` arrays are accepted;
   `jax.vmap` flattens leading axes into a single batched C++/CUDA FFI call with zero Python loops.
 - **Precision auto-conversion:** JAX defaults to `float32` (`jax_enable_x64=False`), while

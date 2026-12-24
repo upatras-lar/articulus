@@ -120,7 +120,7 @@ start.
 
 All six core dynamics operators (`rnea`, `aba`, `constrained_aba`, `impulse_dynamics`, `step`,
 `constrained_step`) and `contact_jacobian_transpose_matvec` support analytical differentiation with
-respect to model parameters across scalar CPU, packed SIMD, CUDA, Python, and PyTorch, with zero
+respect to model parameters across scalar CPU, packed SIMD, CUDA, Python, PyTorch, and JAX, with zero
 overhead when omitted:
 
 - **Physical inertias:** `mass` (`nb`), `com` (`nb, 3`), `inertia_com` (`nb, 6`, upper triangle
@@ -400,7 +400,7 @@ Every $\boldsymbol{\theta} \in \mathbb{R}^{10}$ maps to a strictly physically co
 
 ### Using Log-Cholesky in Articulus
 
-Articulus provides the forward map, inverse map (rejecting non-SPD inputs), and exact analytical JVP/VJP in C++, Python (`articulus`), and PyTorch (`articulus.torch`), supporting arbitrary leading batch dimensions `(..., 10)`.
+Articulus provides the forward map, inverse map (rejecting non-SPD inputs), and exact analytical JVP/VJP in C++, Python (`articulus`), PyTorch (`articulus.torch`), and JAX (`articulus.jax`), supporting arbitrary leading batch dimensions `(..., 10)`.
 
 === "Python"
 

@@ -236,7 +236,7 @@ also include configured armature, damping, friction, and mimic joints.
 The scalar C++ calls use a reusable `JvpWorkspace`. SIMD and CUDA use their batch workspaces;
 see [CPU batches](../guides/simd.md), [CUDA](../guides/cuda.md), and the
 [coverage table](coverage.md) for other differentiated quantities.
-[PyTorch forward mode](../guides/pytorch.md#forward-mode) calls the same analytical products.
+[PyTorch forward mode](../guides/pytorch.md#forward-mode) and [JAX `jax.jvp` / `jax.jacfwd`](../guides/jax.md) call the same analytical products.
 
 ### Multi-tangent JVPs (`TangentGroup`)
 
@@ -286,7 +286,7 @@ inertias, and factorizations once per robot and reuses them across all $k$ tange
 - **Coverage:** Supported across all articulated-body ops (dynamics, constrained dynamics, impulses,
   semi-implicit Euler steps, Coriolis, centroidal, energies, kinematics, contacts, fused
   `center_of_mass`, Jacobians, dense matrices, configuration ops) and manifold ops (`SE3`, `SO3`,
-  `SE2`) on scalar, SIMD, CUDA, and PyTorch backends.
+  `SE2`) on scalar, SIMD, CUDA, PyTorch, and JAX (`jax.jacfwd`) backends.
 - **Per-robot parameters:** A workspace of size $B$ with per-robot inertias, body placements, gravity, armature,
   damping, or friction automatically shares robot $b$'s parameters across all $k$ tangent rows
   `b * k .. b * k + k - 1`.
@@ -295,7 +295,7 @@ inertias, and factorizations once per robot and reuses them across all $k$ tange
 
 For runnable examples, see [Tutorial 6](../tutorials/06-jvp-vjp.md) and
 [06: constant-memory Gauss–Newton through contacts](../examples/06_jvp_gauss_newton_contacts.md)
-(forward-mode LM with `TangentGroup` / `at.tangent_group(k)` and zero autograd tape, in C++, Python, and PyTorch).
+(forward-mode LM with `TangentGroup` / `at.tangent_group(k)` / `jax.jacfwd` and zero autograd tape, in C++, Python, PyTorch, and JAX).
 For measured JVP vs VJP speed and VRAM across horizons and tangent counts, see
 [Autodiff memory & JVP vs VJP](../benchmarks/ad_memory.md#jvp-vs-vjp)
 (reproducible via `scripts/benchmarks/jvp_vs_vjp_benchmark.py`).
@@ -349,7 +349,7 @@ ABA-based operations (`aba`, `step`, `inverse_mass_matvec`, `constrained_aba`, `
 
 For runnable examples, see [Tutorial 6](../tutorials/06-jvp-vjp.md#the-gradient-of-a-loss),
 [07: contact policy learning with friction-cone penalties](../examples/07_vjp_contact_policy_friction.md)
-(BPTT through `constrained_step` with exact $\bar{\boldsymbol{\lambda}}$, in C++, Python, and PyTorch), and
+(BPTT through `constrained_step` with exact $\bar{\boldsymbol{\lambda}}$, in C++, Python, PyTorch, and JAX), and
 [10: domain-randomized learning](../examples/10_pytorch_domain_randomized_learning.md).
 For measured GPU VRAM and runtime of matrix-free VJP against dense Jacobians and `frax` (JAX AD), see
 [Autodiff memory & JVP vs VJP](../benchmarks/ad_memory.md#vjp-vs-dense-vs-frax)

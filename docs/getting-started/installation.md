@@ -4,10 +4,8 @@ Articulus is a C++17 library with Python bindings. Pick the route that matches h
 
 | You want | Install |
 |---|---|
-| Python, CPU (scalar, SIMD batches, PyTorch) | `pip install articulus` |
-| Python, CPU + JAX (XLA FFI) | `pip install "articulus[jax]"` |
-| Python with a CUDA GPU (NumPy, PyTorch) | `pip install "articulus[cuda13]"` or `"articulus[cuda12]"` |
-| Python with a CUDA GPU + JAX (XLA FFI) | `pip install "articulus[cuda13]" "jax[cuda13]"` (or `cuda12`) |
+| Python, CPU (scalar, SIMD batches, PyTorch, JAX) | `pip install articulus` |
+| Python with a CUDA GPU (NumPy, PyTorch, JAX) | `pip install "articulus[cuda13]"` or `"articulus[cuda12]"` |
 | C++ (Ubuntu / Linux x86-64, CPU) | `libarticulus-dev` `.deb` or `.tar.gz` archive from GitHub Releases |
 | C++ (Ubuntu / Linux x86-64, with CUDA) | `libarticulus-dev` + `libarticulus-cuda13-dev` / `libarticulus-cuda12-dev` `.deb`, or `articulus-cuda13` / `articulus-cuda12` `.tar.gz` |
 | C++ (any platform, or older GPUs) | header-only core, `FetchContent`, or `cmake --install` |
@@ -17,19 +15,28 @@ Articulus is a C++17 library with Python bindings. Pick the route that matches h
 Wheels on PyPI (Linux x86-64 with AVX2, CPython 3.10-3.14):
 
 ```sh
-pip install articulus                        # CPU: scalar and packed-SIMD batch algorithms, viewer
-pip install "articulus[jax]"                 # + JAX XLA FFI support (CPU SIMD)
-pip install "articulus[cuda13]"              # + articulus.cuda, CUDA 13 (NVIDIA driver 580 or newer)
-pip install "articulus[cuda12]"              # + articulus.cuda, CUDA 12 (NVIDIA driver 525 or newer)
-pip install "articulus[cuda13]" "jax[cuda13]" # + CUDA 13 + JAX GPU (or cuda12; use jax[cuda13-local] with a system CUDA toolkit)
+pip install articulus                        # CPU: scalar, SIMD batches, viewer, PyTorch & JAX (XLA FFI) bindings
+pip install "articulus[cuda13]"              # + articulus.cuda & CUDA XLA FFI, CUDA 13 (NVIDIA driver 580+)
+pip install "articulus[cuda12]"              # + articulus.cuda & CUDA XLA FFI, CUDA 12 (NVIDIA driver 525+)
+```
+
+The base `articulus` wheel already includes `articulus.torch` and `articulus.jax` (with the CPU XLA FFI
+handlers compiled in), and the CUDA plugin wheels (`articulus[cuda13]` / `articulus[cuda12]`) include the
+CUDA XLA FFI handlers. Neither `torch` nor `jax` is installed by default, imported by `import articulus`,
+or required at build time:
+
+- If PyTorch or JAX (`>= 0.4.35`) is already in your environment, plain `pip install articulus` (or
+  `pip install "articulus[cuda13]"` / `"articulus[cuda12]"` for GPU) is all you need.
+- Otherwise, install the ML framework alongside Articulus:
+
+```sh
+pip install torch                            # for articulus.torch
+pip install "articulus[jax]"                 # convenience extra: same wheel + CPU jax>=0.4.35
+pip install "articulus[cuda13]" "jax[cuda13]" # CUDA 13 + GPU JAX (or cuda12; use jax[cuda13-local] with a system CUDA toolkit)
 ```
 
 The CUDA plugins carry native code for Ampere, Ada, Hopper and Blackwell GPUs (compute capability 8.0 and
-newer), include the CUDA XLA FFI handlers for `articulus.jax`, and need no CUDA toolkit; older GPUs need a
-source build with `ARTICULUS_BUILD_CUDA=ON`. `articulus.torch` needs PyTorch (`pip install torch`), and
-`articulus.jax` needs JAX (`jax >= 0.4.35`, installed via `articulus[jax]` for CPU or alongside
-`jax[cuda13]` / `jax[cuda12]` for GPU); neither is imported by `import articulus`, and neither is required
-at build time.
+newer) and need no CUDA toolkit; older GPUs need a source build with `ARTICULUS_BUILD_CUDA=ON`.
 
 Check the installation:
 

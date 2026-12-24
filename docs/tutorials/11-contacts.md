@@ -174,8 +174,9 @@ once, and every call uses them until `clear_contacts` (full CUDA C++ program:
 - `constrained_aba_cuda` takes and returns CUDA tensors (Python). In C++ it writes into your device arrays.
 - Each robot converges on its own; `download_constraint_status` gives every robot's refinements and
   residual.
-- In PyTorch, `at.constrained_aba` and `at.rnea`/`at.aba` with contacts are differentiable
-  ([PyTorch guide](../guides/pytorch.md#constrained-dynamics)).
+- In PyTorch (`at.constrained_aba`, `at.rnea`/`at.aba`) and JAX (`aj.constrained_aba`, `aj.rnea`/`aj.aba`),
+  contact dynamics are differentiable ([PyTorch guide](../guides/pytorch.md#constrained-dynamics),
+  [JAX guide](../guides/jax.md)).
 
 ## Avoiding copies
 

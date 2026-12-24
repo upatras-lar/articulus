@@ -91,6 +91,8 @@ one runs.
   (such as `float32` tensors with a double-precision `Model`) are converted, computed in the model's
   precision, and cast back; on CUDA, tensors must match the model's dtype (`float64` for `Model`,
   `float32` for `Model32`). For single-precision arithmetic, pass a `Model32`.
+- **JAX:** `articulus.jax` caches both `float32` and `float64` model handles transparently and dispatches
+  to the precision of the input JAX arrays (`float32` by default, or `float64` when `jax_enable_x64=True`).
 
 ### What single precision buys
 

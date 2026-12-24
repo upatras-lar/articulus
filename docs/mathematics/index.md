@@ -50,7 +50,7 @@ first principles.
 
 ## Where to go next
 
-- Looking for **which functions are differentiated** on each backend and in PyTorch? See
+- Looking for **which functions are differentiated** on each backend and in PyTorch/JAX? See
   [Differentiation coverage](../differentiation/coverage.md).
-- Looking to **use the library API** directly in Python, C++, or PyTorch? Start with the
+- Looking to **use the library API** directly in Python, C++, PyTorch, or JAX? Start with the
   [Tutorials](../tutorials/index.md) or [Examples](../examples/index.md).

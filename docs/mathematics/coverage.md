@@ -12,7 +12,7 @@ is the advanced mathematical reference. The [API coverage table](../differentiat
 | Mass matrix | Unit-direction construction and CRBA | [Lesson 7](mass-matrix-products.md); PDF CRBA, inverse mass matrix, and products |
 | Forward dynamics | Dense reference solver and ABA | [Lessons 7–8](aba.md); PDF articulated-body and mimic-cluster algorithms |
 | Analytical derivatives | RNEA JVP/VJP, ABA products through a mass solve | [Lessons 9–10](jvp.md); [short API introduction](../differentiation/index.md) |
-| Simulation and learning | Hinge integration, step pullback, control-sequence gradients, feedback gains | [Lesson 11](simulation-and-learning.md); [PyTorch guide](../guides/pytorch.md) |
+| Simulation and learning | Hinge integration, step pullback, control-sequence gradients, feedback gains | [Lesson 11](simulation-and-learning.md); [PyTorch guide](../guides/pytorch.md), [JAX guide](../guides/jax.md) |
 | Center of mass and energies | World COM, kinetic and potential energy examples | [Lesson 12](extending.md); PDF COM, energy, and quantity-derivative chapters |
 | Constraints | One hand-height acceleration constraint and its implicit derivative equation | [Lesson 12](extending.md); PDF constrained dynamics and impulses |
 | More joint types and floating bases | The course starts with scalar hinges | PDF manifolds, configuration operations, and their products |

@@ -5,8 +5,10 @@
 `jax.lax.scan`, and `jax.checkpoint`. Derivatives come from the analytical JVPs and VJPs of
 [tutorial 6](06-jvp-vjp.md), not from tracing the algorithms in JAX.
 
-JAX is an optional runtime dependency: install it with `pip install "articulus[jax]"` for CPU, or
-`pip install "articulus[cuda13]" "jax[cuda13]"` (or `cuda12`) for GPU.
+`articulus.jax` and its XLA FFI handlers are already included in `articulus` (and in
+`articulus[cuda13]` / `articulus[cuda12]` for GPU). JAX (`>= 0.4.35`) is an optional runtime
+dependency: if it is not already installed, install CPU JAX via `pip install "articulus[jax]"`, or
+GPU JAX via `pip install "articulus[cuda13]" "jax[cuda13]"` (or `cuda12`).
 
 Full runnable program (run from the repository root):
 [`10_jax.py`](https://github.com/upatras-lar/articulus/blob/master/docs/tutorials/code/10_jax.py).

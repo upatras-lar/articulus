@@ -8,8 +8,21 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "articulus-cuda12"
 version = "0.1.0"
-description = "The CUDA 12 backend of Articulus (articulus.cuda)"
-readme = { text = "The CUDA 12 GPU backend of [Articulus](https://pypi.org/project/articulus/). Install it with `pip install articulus[cuda12]` and use it as `articulus.cuda`; it needs an NVIDIA driver that supports CUDA 12.", content-type = "text/markdown" }
+description = "CUDA 12 GPU backend and XLA FFI plugin for Articulus (articulus.cuda)"
+readme = { text = """<p align="center">
+  <img src="https://raw.githubusercontent.com/upatras-lar/articulus/master/docs/assets/articulus_logo.png" alt="Articulus Dynamics" width="540">
+</p>
+
+The CUDA 12 GPU backend for [Articulus](https://pypi.org/project/articulus/), providing `articulus.cuda`, CUDA support for `articulus.torch`, and CUDA XLA FFI handlers for `articulus.jax`.
+
+Install via:
+
+```sh
+pip install "articulus[cuda12]"
+```
+
+Targets Ampere, Ada, Hopper, and Blackwell GPUs (compute capability 8.0+) and requires an NVIDIA driver supporting CUDA 12 (525+); no CUDA toolkit is required. See the [CUDA guide](https://lar.upatras.gr/articulus/guides/cuda/).
+""", content-type = "text/markdown" }
 license = { text = "BSD-3-Clause" }
 authors = [{ name = "Konstantinos Chatzilygeroudis", email = "costashatz@upatras.gr" }]
 requires-python = ">=3.10"

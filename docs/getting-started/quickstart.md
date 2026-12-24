@@ -37,7 +37,7 @@ in `assets/urdf/`), after [installing](installation.md).
     ---
 
     Follow a guided path through models, kinematics, dynamics, analytical derivatives, SIMD and CUDA
-    batches, contacts, and PyTorch integration.
+    batches, contacts, PyTorch, and JAX integration.
 
     [:octicons-arrow-right-24: Start the tutorials](../tutorials/index.md)
 
@@ -45,8 +45,8 @@ in `assets/urdf/`), after [installing](installation.md).
 
     ---
 
-    Learn when to use dense Jacobians, forward-mode JVPs, or reverse-mode VJPs, and check backend and
-    PyTorch coverage across every algorithm.
+    Learn when to use dense Jacobians, forward-mode JVPs, or reverse-mode VJPs, and check backend,
+    PyTorch, and JAX coverage across every algorithm.
 
     [:octicons-arrow-right-24: Differentiation guide](../differentiation/index.md)
 

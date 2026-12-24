@@ -129,7 +129,7 @@ where $\boldsymbol{q} \oplus \epsilon\,\delta \boldsymbol{q}$ is `integrate(q, d
     ```
 
 Chained over the steps of a rollout, this is backpropagation through time; [tutorial 9](09-pytorch.md)
-lets PyTorch do the chaining.
+and [tutorial 10](10-jax.md) let PyTorch and JAX do the chaining.
 
 ## Which one to use
 

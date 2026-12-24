@@ -8,7 +8,7 @@ Every cell in the tables below is tagged with one of three origin labels:
 - **Adapted:** builds on a published method or formulation with structural changes (fused passes, local-frame reformulation, affine mimic specialization, or matrix-free contraction).
 - **Articulus:** analytical algorithms developed specifically for Articulus, primarily the unified $O(N_b)$ matrix-free derivative-product recursions (JVPs, multi-tangent JVPs, and VJPs) and factorization-reusing solvers.
 
-In the **JVP** column, **(MT)** marks algorithms that also support multi-tangent `TangentGroup` propagation (sharing one primal tree pass across $K$ tangent directions). For backend and PyTorch availability per function, see [Differentiation coverage](../differentiation/coverage.md). For complete derivations and proofs, see the [mathematics PDF](../articulus_math.pdf).
+In the **JVP** column, **(MT)** marks algorithms that also support multi-tangent `TangentGroup` propagation (sharing one primal tree pass across $K$ tangent directions). For backend, PyTorch, and JAX availability per function, see [Differentiation coverage](../differentiation/coverage.md). For complete derivations and proofs, see the [mathematics PDF](../articulus_math.pdf).
 
 ---
 
