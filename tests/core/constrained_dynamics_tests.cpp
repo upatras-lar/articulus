@@ -111,7 +111,7 @@ namespace articulus_test::scalar_constrained
             f.model, ws, f.set, f.q.data(), f.v.data(), a.data(), r.data());
         const Vector velocity = jacobian_times(contact_jacobian(f, ws, f.q), f.v, f.m);
         for (std::size_t i = 0; i < f.m; ++i) {
-            r[i] += settings.Kd * velocity[i];
+            r[i] += settings.Kd[0] * velocity[i];
         }
         expect_vectors_near(r, Vector(f.m, 0.0), tight, "the contacts do not accelerate");
     }
@@ -224,7 +224,7 @@ namespace articulus_test::scalar_constrained
             f.model, ws, f.set, f.q.data(), f.v.data(), a.data(), r.data());
         const Vector velocity = jacobian_times(contact_jacobian(f, ws, f.q), f.v, f.m);
         for (std::size_t i = 0; i < f.m; ++i) {
-            r[i] += settings.Kd * velocity[i] + settings.Kp * error[i];
+            r[i] += settings.Kd[0] * velocity[i] + settings.Kp[0] * error[i];
         }
         expect_vectors_near(
             r, Vector(f.m, 0.0), tight, "Baumgarte's terms vanish with the accelerations");

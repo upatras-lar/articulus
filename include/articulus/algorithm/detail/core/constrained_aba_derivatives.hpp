@@ -42,15 +42,49 @@ namespace articulus::detail::algorithm_core
             d.linear += dV.angular.cross(V.linear) + V.angular.cross(dV.linear);
         }
         // Baumgarte's terms, in the frame.
-        const bool position = settings.Kp != 0 && context.constraint_references != nullptr;
-        if (settings.Kd != 0 || position) {
+        const bool velocity = settings.Kd.any_nonzero();
+        const bool position = constraint_has_position_stabilization(context, settings);
+        if (velocity || position) {
             SpatialMotion<value_type> g { };
-            if (settings.Kd != 0) {
-                g += dV * value_type(settings.Kd);
+            if (velocity) {
+                const auto Pdv = constraint_projection(context, contact, dV);
+                if (settings.Kd.is_isotropic()) {
+                    g += Pdv * value_type(settings.Kd[0]);
+                } else {
+                    const auto Pv = constraint_projection(context, contact, V);
+                    const auto dv_turned
+                        = Pdv + (turn ? constraint_coord_turn(coordinates, t, Pv)
+                                      : SpatialMotion<value_type> { });
+                    const auto dv_coord = constraint_scale_motion(
+                        settings.Kd, constraint_motion_to_coordinates(context, contact, dv_turned));
+                    auto dg = constraint_motion_from_coordinates(context, contact, dv_coord);
+                    if (turn) {
+                        const auto gv = constraint_motion_from_coordinates(context, contact,
+                            constraint_scale_motion(settings.Kd,
+                                constraint_motion_to_coordinates(context, contact, Pv)));
+                        dg -= constraint_coord_turn(coordinates, t, gv);
+                    }
+                    g += dg;
+                }
             }
             if (position && turn) {
-                g += constraint_placement_error_tangent(context, contact, t)
-                    * value_type(settings.Kp);
+                if (settings.baumgarte_mode == BaumgarteMode::Plane) {
+                    g += constraint_plane_position_term_tangent(context, settings, contact, t);
+                } else if (settings.Kp.is_isotropic()) {
+                    g += constraint_placement_error_tangent(context, contact, t)
+                        * value_type(settings.Kp[0]);
+                } else {
+                    const auto e = constraint_decoupled_error(context, contact);
+                    const auto de = constraint_decoupled_error_tangent(context, contact, t);
+                    const auto dp_coord = constraint_scale_motion(settings.Kp,
+                        constraint_motion_to_coordinates(
+                            context, contact, de + constraint_coord_turn(coordinates, t, e)));
+                    const auto gp = constraint_motion_from_coordinates(context, contact,
+                        constraint_scale_motion(
+                            settings.Kp, constraint_motion_to_coordinates(context, contact, e)));
+                    g += constraint_motion_from_coordinates(context, contact, dp_coord)
+                        - constraint_coord_turn(coordinates, t, gp);
+                }
             }
             d += constraint_projection(context, contact, g);
         }

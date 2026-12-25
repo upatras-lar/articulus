@@ -53,8 +53,12 @@ namespace articulus
                 throw std::invalid_argument(
                     "ConstraintSettings: tolerance must be finite and non-negative");
             }
-            if (!std::isfinite(settings.Kp) || !std::isfinite(settings.Kd)) {
+            if (!settings.Kp.all_finite() || !settings.Kd.all_finite()) {
                 throw std::invalid_argument("ConstraintSettings: Kp and Kd must be finite");
+            }
+            if (settings.baumgarte_mode != BaumgarteMode::Full
+                && settings.baumgarte_mode != BaumgarteMode::Plane) {
+                throw std::invalid_argument("ConstraintSettings: invalid baumgarte_mode");
             }
             if (settings.max_iterations < 0) {
                 throw std::invalid_argument(

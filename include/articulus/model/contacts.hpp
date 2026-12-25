@@ -21,6 +21,8 @@
 #include <articulus/model/model.hpp>
 #include <articulus/spatial/reference.hpp>
 
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -68,6 +70,86 @@ namespace articulus
 
     // clang-format off
     /**
+     * @brief How Baumgarte position stabilization (`Kp`) measures contact placement error.
+     *
+     * `Full`: stabilize against `references` on all active axes (`SE(3)` logarithm for isotropic
+     * `Wrench` gains, decoupled `SO(3) x R^3` per-axis in the contact's coordinates for anisotropic
+     * 6-vector gains, and 3D position error for `Point` contacts; requires `references`).
+     * `Plane`: stabilize contact with a surface whose unit normal is the reference frame's local
+     * @f$+z@f$ axis (world @f$+z@f$, @f$z=0@f$ when `references` is null) — normal height
+     * (@f$K_{p,5}@f$) and, for `Wrench` contacts, surface-normal alignment of the contact frame's
+     * local @f$+z@f$ axis (@f$K_{p,0}, K_{p,1}@f$), leaving tangent translation and yaw/spin about
+     * the normal completely free (velocity-damped by `Kd` only).
+     */
+    // clang-format on
+    enum class BaumgarteMode : std::uint8_t
+    {
+        Full,
+        Plane,
+    };
+
+    // clang-format off
+    /**
+     * @brief Diagonal Baumgarte gain (angular x, y, z then linear x, y, z).
+     *
+     * Implicitly constructible and assignable from a scalar (broadcast to all 6 axes) so existing
+     * `settings.Kp = 100.0` code continues to work unchanged, while also supporting per-axis gains
+     * `{rx, ry, rz, x, y, z}`.
+     */
+    // clang-format on
+    template <class T> struct BaumgarteGain
+    {
+        T v[6] { };
+
+        ARTICULUS_HD constexpr BaumgarteGain() = default;
+        ARTICULUS_HD constexpr BaumgarteGain(T s) : v { s, s, s, s, s, s } { }
+        ARTICULUS_HD constexpr BaumgarteGain(T rx, T ry, T rz, T x, T y, T z)
+            : v { rx, ry, rz, x, y, z }
+        { }
+        constexpr BaumgarteGain(const std::array<T, 6>& a)
+            : v { a[0], a[1], a[2], a[3], a[4], a[5] }
+        { }
+
+        ARTICULUS_HD constexpr BaumgarteGain& operator=(T s)
+        {
+            for (int i = 0; i < 6; ++i) {
+                v[i] = s;
+            }
+            return *this;
+        }
+
+        ARTICULUS_HD constexpr T& operator[](int i) { return v[i]; }
+        ARTICULUS_HD constexpr const T& operator[](int i) const { return v[i]; }
+
+        ARTICULUS_HD constexpr bool any_nonzero() const
+        {
+            return v[0] != T(0) || v[1] != T(0) || v[2] != T(0) || v[3] != T(0) || v[4] != T(0)
+                || v[5] != T(0);
+        }
+
+        ARTICULUS_HD constexpr bool plane_any_nonzero() const
+        {
+            return v[0] != T(0) || v[1] != T(0) || v[5] != T(0);
+        }
+
+        ARTICULUS_HD constexpr bool is_isotropic() const
+        {
+            return v[1] == v[0] && v[2] == v[0] && v[3] == v[0] && v[4] == v[0] && v[5] == v[0];
+        }
+
+        bool all_finite() const
+        {
+            for (int i = 0; i < 6; ++i) {
+                if (!std::isfinite(v[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    };
+
+    // clang-format off
+    /**
      * @brief Settings of the constrained dynamics (`constrained_aba`, `impulse_dynamics`).
      *
      * The contacts are solved by a proximal (augmented-Lagrangian) iteration whose inner solve is ABA with each
@@ -106,8 +188,9 @@ namespace articulus
         T mu_min { math::constants<T>::epsilon > T(1e-12) ? T(1e-5) : T(1e-9) };
         T mu_decrease { T(0.1) };
         T mu_stall { T(0.5) };
-        T Kp { };
-        T Kd { };
+        BaumgarteGain<T> Kp { };
+        BaumgarteGain<T> Kd { };
+        BaumgarteMode baumgarte_mode { BaumgarteMode::Full };
         // Start from the forces in the output array instead of zero (Recursive only).
         bool warm_start { false };
     };

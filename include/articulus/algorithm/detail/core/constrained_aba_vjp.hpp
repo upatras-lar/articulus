@@ -31,54 +31,103 @@ namespace articulus::detail::algorithm_core
     {
         using value_type = typename Context::value_type;
         using force = SpatialForce<value_type>;
-        const bool position = settings.Kp != 0 && context.constraint_references != nullptr;
-        if (settings.Kd == 0 && !position) {
+        const bool velocity = settings.Kd.any_nonzero();
+        const bool position = constraint_has_position_stabilization(context, settings);
+        if (!velocity && !position) {
             return;
         }
         const auto& set = *context.contact_set;
         for (int contact = 0; contact < set.count; ++contact) {
             const auto X = contact_placement(context, contact);
             const int body = set.body[contact];
-            const auto V = X.apply_motion(context.velocity(body));
-            const auto gamma = constraint_baumgarte(context, settings, contact, V);
             const auto given = load_contact_motion(context, r_bar, contact);
             const ReferenceFrame coordinates = set.coordinates(contact);
-            // g = T_c^T r_bar, a force in the frame.
-            force g = as_force(given);
+            const auto pull_coord = [&](const SpatialMotion<value_type>& m_coord) -> force {
+                force g = as_force(m_coord);
+                if (coordinates == ReferenceFrame::LocalWorldAligned) {
+                    const auto E = contact_frame_from_world(context, contact).E;
+                    g = { E * m_coord.angular, E * m_coord.linear };
+                } else if (coordinates == ReferenceFrame::World) {
+                    g = force_to_child(
+                        contact_frame_from_world(context, contact), as_force(m_coord));
+                }
+                return as_force(constraint_projection(context, contact, as_motion(g)));
+            };
             force t_bar { };
-            if (coordinates == ReferenceFrame::LocalWorldAligned) {
-                const auto E = contact_frame_from_world(context, contact).E;
-                g = { E * given.angular, E * given.linear };
-                t_bar.torque = gamma.angular.cross(g.torque) + gamma.linear.cross(g.force);
-            } else if (coordinates == ReferenceFrame::World) {
-                g = force_to_child(contact_frame_from_world(context, contact), as_force(given));
-                t_bar = cross_force(gamma, g);
-            }
-            g = as_force(constraint_projection(context, contact, as_motion(g)));
-            if (settings.Kd != 0) {
-                context.velocity_cotangent(body)
-                    += X.apply_force_to_parent(g * value_type(settings.Kd));
+            if (velocity) {
+                const auto Pv = constraint_projection(
+                    context, contact, X.apply_motion(context.velocity(body)));
+                const force g_d = pull_coord(constraint_scale_motion(settings.Kd, given));
+                context.velocity_cotangent(body) += X.apply_force_to_parent(g_d);
+                t_bar += constraint_coord_turn_vjp(coordinates, Pv, g_d);
             }
             if (position) {
-                const force scaled = g * value_type(settings.Kp);
-                if (set.is_point(contact)) {
-                    const auto e = constraint_placement_error(context, contact).linear;
-                    t_bar.torque += scaled.force.cross(e);
-                    t_bar.force += scaled.force;
+                if (settings.baumgarte_mode == BaumgarteMode::Plane) {
+                    const force g = pull_coord(given);
+                    Vec3<value_type> u { };
+                    value_type h { };
+                    constraint_plane_normal_and_height(context, contact, u, h);
+                    const Vec3<value_type> lin = u * (h * value_type(settings.Kp[5]));
+                    const Vec3<value_type> ang = set.is_point(contact)
+                        ? Vec3<value_type> { }
+                        : Vec3<value_type> { u.y * value_type(settings.Kp[0]),
+                              -u.x * value_type(settings.Kp[1]), value_type(0) };
+                    t_bar += constraint_coord_turn_vjp(
+                        coordinates, SpatialMotion<value_type> { ang, lin }, g);
+                    const Vec3<value_type> f_bar = g.force * value_type(settings.Kp[5]);
+                    t_bar.force += u * f_bar.dot(u);
+                    t_bar.torque += f_bar.cross(u) * h;
+                    if (!set.is_point(contact)) {
+                        const Vec3<value_type> ez_x_tau {
+                            -g.torque.y * value_type(settings.Kp[1]),
+                            g.torque.x * value_type(settings.Kp[0]), value_type(0)
+                        };
+                        t_bar.torque += ez_x_tau.cross(u);
+                    }
+                } else if (settings.Kp.is_isotropic()) {
+                    const force g = pull_coord(given);
+                    const auto gp = constraint_projection(context, contact,
+                        constraint_placement_error(context, contact) * value_type(settings.Kp[0]));
+                    t_bar += constraint_coord_turn_vjp(coordinates, gp, g);
+                    const force scaled = g * value_type(settings.Kp[0]);
+                    if (set.is_point(contact)) {
+                        const auto e = constraint_placement_error(context, contact).linear;
+                        t_bar.torque += scaled.force.cross(e);
+                        t_bar.force += scaled.force;
+                    } else {
+                        const auto value = [&](int entry) {
+                            return context.constraint_reference(contact, entry);
+                        };
+                        const auto W = contact_frame_from_world(context, contact);
+                        const Mat3<value_type> Rt
+                            = Quaternion<value_type> { value(0), value(1), value(2), value(3) }
+                                  .unit_matrix()
+                                  .transpose();
+                        const SE3<value_type> error { SO3<value_type>(Rt * W.E.transpose()),
+                            Rt * (W.r - Vec3<value_type> { value(4), value(5), value(6) }) };
+                        const auto pulled = constraint_se3(
+                            error, 2, SpatialMotion<value_type> { scaled.torque, scaled.force });
+                        t_bar.torque += pulled.angular;
+                        t_bar.force += pulled.linear;
+                    }
                 } else {
-                    const auto value
-                        = [&](int entry) { return context.constraint_reference(contact, entry); };
-                    const auto W = contact_frame_from_world(context, contact);
-                    const Mat3<value_type> Rt
-                        = Quaternion<value_type> { value(0), value(1), value(2), value(3) }
-                              .unit_matrix()
-                              .transpose();
-                    const SE3<value_type> error { SO3<value_type>(Rt * W.E.transpose()),
-                        Rt * (W.r - Vec3<value_type> { value(4), value(5), value(6) }) };
-                    const auto pulled = constraint_se3(
-                        error, 2, SpatialMotion<value_type> { scaled.torque, scaled.force });
-                    t_bar.torque += pulled.angular;
-                    t_bar.force += pulled.linear;
+                    const force g_p = pull_coord(constraint_scale_motion(settings.Kp, given));
+                    const auto e = constraint_decoupled_error(context, contact);
+                    t_bar += constraint_coord_turn_vjp(coordinates, e, g_p);
+                    t_bar.torque += g_p.force.cross(e.linear);
+                    t_bar.force += g_p.force;
+                    if (!set.is_point(contact)) {
+                        const auto value = [&](int entry) {
+                            return context.constraint_reference(contact, entry);
+                        };
+                        const auto W = contact_frame_from_world(context, contact);
+                        const Mat3<value_type> Rt
+                            = Quaternion<value_type> { value(0), value(1), value(2), value(3) }
+                                  .unit_matrix()
+                                  .transpose();
+                        t_bar.torque += constraint_so3(
+                            SO3<value_type>(Rt * W.E.transpose()), 2, g_p.torque);
+                    }
                 }
             }
             context.contact_tangent(body) += X.apply_force_to_parent(t_bar);
@@ -92,6 +141,10 @@ namespace articulus::detail::algorithm_core
     {
         contact_acceleration(context, r);
         seed_contact_acceleration_cotangents(context, r_bar);
+        if (constraint_has_position_stabilization(context, settings)
+            && !context.contact_set->has_world_coordinates()) {
+            contact_world_transforms(context);
+        }
         add_baumgarte_vjp(context, settings, r_bar);
         finish_contact_acceleration_vjp(context, constraint_needs_pose(context, settings));
     }

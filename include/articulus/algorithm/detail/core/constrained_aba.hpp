@@ -285,9 +285,105 @@ namespace articulus::detail::algorithm_core
         }
     }
 
+    template <class V>
+    ARTICULUS_HD Vec3<V> constraint_so3(const SO3<V>& rot, int operation, const Vec3<V>& direction)
+    {
+        if constexpr (std::is_arithmetic_v<V>) {
+            return operation == 0 ? rot.log()
+                : operation == 1 ? rot.log_right_jacobian_action(direction)
+                                 : rot.log_right_jacobian_transpose_action(direction);
+        } else {
+            using S = std::decay_t<decltype(std::declval<const V&>().lane(0))>;
+            constexpr int width = V::width;
+            S out[3][width] { };
+            for (int lane = 0; lane < width; ++lane) {
+                SO3<S> one { };
+                for (int i = 0; i < 9; ++i) {
+                    one.rotation.v[i] = rot.rotation.v[i].lane(lane);
+                }
+                const Vec3<S> d { direction.x.lane(lane), direction.y.lane(lane),
+                    direction.z.lane(lane) };
+                const auto value = constraint_so3(one, operation, d);
+                out[0][lane] = value.x;
+                out[1][lane] = value.y;
+                out[2][lane] = value.z;
+            }
+            return { V::load(out[0]), V::load(out[1]), V::load(out[2]) };
+        }
+    }
+
     template <class V> ARTICULUS_HD V motion_squared_norm(const SpatialMotion<V>& m)
     {
         return m.angular.squared_norm() + m.linear.squared_norm();
+    }
+
+    template <class V, class Scalar>
+    ARTICULUS_HD SpatialMotion<V> constraint_scale_motion(
+        const BaumgarteGain<Scalar>& gain, const SpatialMotion<V>& m)
+    {
+        return { { m.angular.x * V(gain[0]), m.angular.y * V(gain[1]), m.angular.z * V(gain[2]) },
+            { m.linear.x * V(gain[3]), m.linear.y * V(gain[4]), m.linear.z * V(gain[5]) } };
+    }
+
+    template <class V>
+    ARTICULUS_HD SpatialMotion<V> constraint_coord_turn(
+        ReferenceFrame coordinates, const SpatialMotion<V>& t, const SpatialMotion<V>& m)
+    {
+        if (coordinates == ReferenceFrame::LocalWorldAligned) {
+            return { t.angular.cross(m.angular), t.angular.cross(m.linear) };
+        }
+        if (coordinates == ReferenceFrame::World) {
+            return cross_motion(t, m);
+        }
+        return { };
+    }
+
+    template <class V>
+    ARTICULUS_HD SpatialForce<V> constraint_coord_turn_vjp(
+        ReferenceFrame coordinates, const SpatialMotion<V>& m, const SpatialForce<V>& g)
+    {
+        if (coordinates == ReferenceFrame::LocalWorldAligned) {
+            return { m.angular.cross(g.torque) + m.linear.cross(g.force), Vec3<V> { } };
+        }
+        if (coordinates == ReferenceFrame::World) {
+            return cross_force(m, g);
+        }
+        return { };
+    }
+
+    template <class Context, class Settings>
+    ARTICULUS_HD bool constraint_has_position_stabilization(
+        const Context& context, const Settings& settings)
+    {
+        if (settings.baumgarte_mode == BaumgarteMode::Plane) {
+            return settings.Kp.plane_any_nonzero();
+        }
+        return settings.Kp.any_nonzero() && context.constraint_references != nullptr;
+    }
+
+    // Plane unit normal in the contact frame (u = R_f^T n_0) and signed height h = n_0^T(p_f - p_0)
+    // above the reference plane. Without references, defaults to horizontal ground z = 0
+    // (n_0 = e_z, p_0 = 0). With references, n_0 = R_ref e_z and p_0 = p_ref (tilted planes).
+    template <class Context>
+    ARTICULUS_HD void constraint_plane_normal_and_height(Context& context, int contact,
+        Vec3<typename Context::value_type>& u, typename Context::value_type& h)
+    {
+        using value_type = typename Context::value_type;
+        const auto W = contact_frame_from_world(context, contact);
+        if (context.constraint_references == nullptr) {
+            const Vec3<value_type> ez { value_type(0), value_type(0), value_type(1) };
+            u = W.E * ez;
+            h = W.r.z;
+            return;
+        }
+        const auto value = [&](int entry) { return context.constraint_reference(contact, entry); };
+        const Mat3<value_type> Rref
+            = Quaternion<value_type> { value(0), value(1), value(2), value(3) }.unit_matrix();
+        const Vec3<value_type> n0
+            = Rref * Vec3<value_type> { value_type(0), value_type(0), value_type(1) };
+        const Vec3<value_type> p0 { value(4), value(5), value(6) };
+        u = W.E * n0;
+        h = n0.dot(W.r - p0);
     }
 
     // The placement error of the contact frame against its reference, in the frame: the position
@@ -312,18 +408,76 @@ namespace articulus::detail::algorithm_core
         return constraint_se3(error, 0, SpatialMotion<value_type> { });
     }
 
-    // gamma in the frame: Kd P V + Kp P e.
+    // Decoupled SO(3) x R^3 placement error in the contact frame, for anisotropic 6-vector Kp
+    // in Full mode: linear error R_f^T(p_f - p_ref) and angular error log(R_ref^T R_f).
+    template <class Context>
+    ARTICULUS_HD SpatialMotion<typename Context::value_type> constraint_decoupled_error(
+        Context& context, int contact)
+    {
+        using value_type = typename Context::value_type;
+        const auto value = [&](int entry) { return context.constraint_reference(contact, entry); };
+        const auto W = contact_frame_from_world(context, contact);
+        const Vec3<value_type> e_lin
+            = W.E * (W.r - Vec3<value_type> { value(4), value(5), value(6) });
+        if (context.contact_set->is_point(contact)) {
+            return { Vec3<value_type> { }, e_lin };
+        }
+        const Mat3<value_type> Rt
+            = Quaternion<value_type> { value(0), value(1), value(2), value(3) }
+                  .unit_matrix()
+                  .transpose();
+        const Vec3<value_type> e_ang = constraint_so3(
+            SO3<value_type>(Rt * W.E.transpose()), 0, Vec3<value_type> { });
+        return { e_ang, e_lin };
+    }
+
+    // Plane-mode position term Kp e_plane in the contact frame: roll Kp[0] * u.y,
+    // pitch -Kp[1] * u.x (Wrench only), normal height Kp[5] * h * u.
+    template <class Context, class Settings>
+    ARTICULUS_HD SpatialMotion<typename Context::value_type> constraint_plane_position_term(
+        Context& context, const Settings& settings, int contact)
+    {
+        using value_type = typename Context::value_type;
+        Vec3<value_type> u { };
+        value_type h { };
+        constraint_plane_normal_and_height(context, contact, u, h);
+        const Vec3<value_type> lin = u * (h * value_type(settings.Kp[5]));
+        if (context.contact_set->is_point(contact)) {
+            return { Vec3<value_type> { }, lin };
+        }
+        const Vec3<value_type> ang { u.y * value_type(settings.Kp[0]),
+            -u.x * value_type(settings.Kp[1]), value_type(0) };
+        return { ang, lin };
+    }
+
+    // gamma in the frame: velocity damping + position stabilization.
     template <class Context, class Settings>
     ARTICULUS_HD SpatialMotion<typename Context::value_type> constraint_baumgarte(Context& context,
         const Settings& settings, int contact, const SpatialMotion<typename Context::value_type>& V)
     {
         using value_type = typename Context::value_type;
         SpatialMotion<value_type> gamma { };
-        if (settings.Kd != 0) {
-            gamma += V * value_type(settings.Kd);
+        if (settings.Kd.any_nonzero()) {
+            const auto Pv = constraint_projection(context, contact, V);
+            if (settings.Kd.is_isotropic()) {
+                gamma += Pv * value_type(settings.Kd[0]);
+            } else {
+                gamma += constraint_motion_from_coordinates(context, contact,
+                    constraint_scale_motion(
+                        settings.Kd, constraint_motion_to_coordinates(context, contact, Pv)));
+            }
         }
-        if (settings.Kp != 0 && context.constraint_references != nullptr) {
-            gamma += constraint_placement_error(context, contact) * value_type(settings.Kp);
+        if (constraint_has_position_stabilization(context, settings)) {
+            if (settings.baumgarte_mode == BaumgarteMode::Plane) {
+                gamma += constraint_plane_position_term(context, settings, contact);
+            } else if (settings.Kp.is_isotropic()) {
+                gamma += constraint_placement_error(context, contact) * value_type(settings.Kp[0]);
+            } else {
+                const auto e = constraint_decoupled_error(context, contact);
+                gamma += constraint_motion_from_coordinates(context, contact,
+                    constraint_scale_motion(
+                        settings.Kp, constraint_motion_to_coordinates(context, contact, e)));
+            }
         }
         return constraint_projection(context, contact, gamma);
     }
