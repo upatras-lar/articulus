@@ -26,6 +26,7 @@
 #include <articulus/algorithm/frame_kinematics_vjp.hpp>
 #include <articulus/algorithm/inverse_mass_matrix.hpp>
 #include <articulus/algorithm/inverse_mass_matvec.hpp>
+#include <articulus/algorithm/kept_factors.hpp>
 #include <articulus/algorithm/mass_matvec.hpp>
 #include <articulus/algorithm/mass_matvec_vjp.hpp>
 #include <articulus/algorithm/nonlinear_effects_jvp.hpp>
@@ -129,7 +130,19 @@ namespace articulus_py
         {
             using Handle = Model<T>;
             using W = Workspace<T>;
+            using AbaF = articulus::AbaFactors<T>;
+            using ConstrainedF = articulus::ConstrainedAbaFactors<T>;
             const auto none = nb::none();
+            constexpr bool f32 = std::is_same_v<T, float>;
+
+            nb::class_<AbaF>(m, f32 ? "AbaFactors32" : "AbaFactors",
+                "Opaque scalar ABA factorization returned by `step(..., keep_factors=True)` "
+                "for reuse in `step_jvp` and `step_vjp`.");
+            nb::class_<ConstrainedF>(m,
+                f32 ? "ConstrainedAbaFactors32" : "ConstrainedAbaFactors",
+                "Opaque scalar direct-solver factorization returned by "
+                "`constrained_step(..., keep_factors=True)` or "
+                "`impulse_dynamics(..., keep_factors=True)` for reuse in JVP and VJP.");
 
             // ---- configuration -------------------------------------------------------------
             m.def(
@@ -3126,31 +3139,40 @@ namespace articulus_py
                 "impulse_dynamics",
                 [=](Handle& h, const articulus::ContactSet<T>& contacts, const In1<T>& q,
                     const In1<T>& v, T restitution, const PyConstraintSettings* settings,
-                    const std::optional<In1<T>>& impulse_guess, W* workspace) {
+                    const std::optional<In1<T>>& impulse_guess, bool keep_factors, W* workspace) {
                     require_size(q, nq(h), "q");
                     require_size(v, nv(h), "v");
                     auto v_plus = vector_output<T>(nb::none(), nv(h));
                     auto impulse = vector_output<T>(nb::none(), rows_of(contacts));
                     const auto s = with_guess(contacts, settings, impulse_guess, impulse.data,
                         "impulse_guess must have shape (force_dimension,)");
-                    const auto result = articulus::impulse_dynamics(h.model,
-                        pick_workspace(h, workspace), contacts, q.data(), v.data(), restitution, s,
-                        v_plus.data, impulse.data);
-                    return nb::make_tuple(
-                        v_plus.object, impulse.object, PyConstraintResult(result));
+                    if (!keep_factors) {
+                        const auto result = articulus::impulse_dynamics(h.model,
+                            pick_workspace(h, workspace), contacts, q.data(), v.data(), restitution,
+                            s, v_plus.data, impulse.data);
+                        return nb::make_tuple(
+                            v_plus.object, impulse.object, PyConstraintResult(result));
+                    }
+                    ConstrainedF factors(h.model, contacts);
+                    const auto result = articulus::impulse_dynamics_keep_factors(h.model,
+                        pick_workspace(h, workspace), contacts, factors, q.data(), v.data(),
+                        restitution, s, v_plus.data, impulse.data);
+                    return nb::make_tuple(v_plus.object, impulse.object,
+                        PyConstraintResult(result), nb::cast(std::move(factors)));
                 },
                 "model"_a, "contacts"_a, "q"_a, "v"_a, nb::kw_only(), "restitution"_a = T(0),
-                "settings"_a = none, "impulse_guess"_a = none, "workspace"_a = none,
-                "(v_plus, impulse, result): the velocity after an impact, M (v_plus - v) = Jc^T "
-                "impulse with Jc v_plus = -restitution Jc v. impulse_guess warm-starts the "
-                "recursive solver as lambda_guess does for constrained_aba.");
+                "settings"_a = none, "impulse_guess"_a = none, "keep_factors"_a = false,
+                "workspace"_a = none,
+                "(v_plus, impulse, result[, factors]): the velocity after an impact, M (v_plus - "
+                "v) = Jc^T impulse with Jc v_plus = -restitution Jc v. Pass keep_factors=True "
+                "with ConstraintSolver.DIRECT to return reusable factors for JVP/VJP.");
             m.def(
                 "impulse_dynamics_jvp",
                 [=](Handle& h, const articulus::ContactSet<T>& contacts, const In1<T>& q,
                     const In1<T>& v, const In1<T>& dq, const In1<T>& dv, T restitution,
                     const PyConstraintSettings* settings,
                     const std::optional<In1<T>>& impulse_guess, const nb::object& param_tangents,
-                    W* workspace) {
+                    const ConstrainedF* factors, W* workspace) {
                     require_size(q, nq(h), "q");
                     require_size(v, nv(h), "v");
                     require_size(dq, nv(h), "dq");
@@ -3162,21 +3184,29 @@ namespace articulus_py
                     const auto s = with_guess(contacts, settings, impulse_guess, impulse.data,
                         "impulse_guess must have shape (force_dimension,)");
                     HostParameterTangents<T> params(param_tangents, 1, bodies(h), nv(h), false);
-                    const auto result = params.active()
-                        ? articulus::impulse_dynamics_jvp(h.model, pick_workspace(h, workspace),
-                              pick_jvp(h, workspace), contacts, q.data(), v.data(), restitution,
-                              dq.data(), dv.data(), params.get(), s, v_plus.data, impulse.data,
-                              dv_plus.data, dimpulse.data)
-                        : articulus::impulse_dynamics_jvp(h.model, pick_workspace(h, workspace),
-                              pick_jvp(h, workspace), contacts, q.data(), v.data(), restitution,
-                              dq.data(), dv.data(), s, v_plus.data, impulse.data, dv_plus.data,
-                              dimpulse.data);
+                    const auto result = factors != nullptr
+                        ? articulus::impulse_dynamics_jvp_from_factors(h.model,
+                              pick_workspace(h, workspace), pick_jvp(h, workspace), contacts,
+                              *factors, q.data(), v.data(), restitution, dq.data(), dv.data(), s,
+                              v_plus.data, impulse.data, dv_plus.data, dimpulse.data,
+                              params.active() ? &params.get() : nullptr)
+                        : (params.active()
+                                  ? articulus::impulse_dynamics_jvp(h.model,
+                                        pick_workspace(h, workspace), pick_jvp(h, workspace),
+                                        contacts, q.data(), v.data(), restitution, dq.data(),
+                                        dv.data(), params.get(), s, v_plus.data, impulse.data,
+                                        dv_plus.data, dimpulse.data)
+                                  : articulus::impulse_dynamics_jvp(h.model,
+                                        pick_workspace(h, workspace), pick_jvp(h, workspace),
+                                        contacts, q.data(), v.data(), restitution, dq.data(),
+                                        dv.data(), s, v_plus.data, impulse.data, dv_plus.data,
+                                        dimpulse.data));
                     return nb::make_tuple(v_plus.object, impulse.object, dv_plus.object,
                         dimpulse.object, PyConstraintResult(result));
                 },
                 "model"_a, "contacts"_a, "q"_a, "v"_a, "dq"_a, "dv"_a, nb::kw_only(),
                 "restitution"_a = T(0), "settings"_a = none, "impulse_guess"_a = none,
-                "param_tangents"_a = none, "workspace"_a = none,
+                "param_tangents"_a = none, "factors"_a = none, "workspace"_a = none,
                 "(v_plus, impulse, dv_plus, dimpulse, result): impulse_dynamics and its tangent.");
             m.def(
                 "impulse_dynamics_jvp",
@@ -3222,7 +3252,7 @@ namespace articulus_py
                     const std::optional<In1<T>>& impulse_bar, T restitution,
                     const PyConstraintSettings* settings,
                     const std::optional<In1<T>>& impulse_guess, const nb::object& param_grads,
-                    W* workspace) {
+                    const ConstrainedF* factors, W* workspace) {
                     require_size(q, nq(h), "q");
                     require_size(v, nv(h), "v");
                     require_size(v_plus_bar, nv(h), "v_plus_bar");
@@ -3235,22 +3265,34 @@ namespace articulus_py
                     auto q_bar = vector_output<T>(nb::none(), nv(h));
                     auto v_bar = vector_output<T>(nb::none(), nv(h));
                     HostParameterCotangents<T> pgrads(param_grads, 1, bodies(h), nv(h), false);
-                    const auto result = pgrads.active()
-                        ? articulus::impulse_dynamics_vjp(h.model, pick_workspace(h, workspace),
-                              pick_vjp(h, workspace), contacts, q.data(), v.data(), restitution,
-                              v_plus_bar.data(), impulse_bar ? impulse_bar->data() : nullptr, s,
-                              v_plus.data, impulse.data, q_bar.data, v_bar.data, pgrads.get())
-                        : articulus::impulse_dynamics_vjp(h.model, pick_workspace(h, workspace),
-                              pick_vjp(h, workspace), contacts, q.data(), v.data(), restitution,
-                              v_plus_bar.data(), impulse_bar ? impulse_bar->data() : nullptr, s,
-                              v_plus.data, impulse.data, q_bar.data, v_bar.data);
+                    const auto result = factors != nullptr
+                        ? articulus::impulse_dynamics_vjp_from_factors(h.model,
+                              pick_workspace(h, workspace), pick_vjp(h, workspace), contacts,
+                              *factors, q.data(), v.data(), restitution, v_plus_bar.data(),
+                              impulse_bar ? impulse_bar->data() : nullptr, s, v_plus.data,
+                              impulse.data, q_bar.data, v_bar.data,
+                              pgrads.active() ? &pgrads.get() : nullptr)
+                        : (pgrads.active()
+                                  ? articulus::impulse_dynamics_vjp(h.model,
+                                        pick_workspace(h, workspace), pick_vjp(h, workspace),
+                                        contacts, q.data(), v.data(), restitution,
+                                        v_plus_bar.data(),
+                                        impulse_bar ? impulse_bar->data() : nullptr, s, v_plus.data,
+                                        impulse.data, q_bar.data, v_bar.data, pgrads.get())
+                                  : articulus::impulse_dynamics_vjp(h.model,
+                                        pick_workspace(h, workspace), pick_vjp(h, workspace),
+                                        contacts, q.data(), v.data(), restitution,
+                                        v_plus_bar.data(),
+                                        impulse_bar ? impulse_bar->data() : nullptr, s, v_plus.data,
+                                        impulse.data, q_bar.data, v_bar.data));
                     nb::object out = nb::make_tuple(v_plus.object, impulse.object, q_bar.object,
                         v_bar.object, PyConstraintResult(result));
                     return pgrads.active() ? append_to_tuple(out, pgrads.result) : out;
                 },
                 "model"_a, "contacts"_a, "q"_a, "v"_a, "v_plus_bar"_a, nb::kw_only(),
                 "impulse_bar"_a = none, "restitution"_a = T(0), "settings"_a = none,
-                "impulse_guess"_a = none, "param_grads"_a = none, "workspace"_a = none,
+                "impulse_guess"_a = none, "param_grads"_a = none, "factors"_a = none,
+                "workspace"_a = none,
                 "(v_plus, impulse, q_bar, v_bar, result[, param_grads]) for the cotangents "
                 "v_plus_bar and impulse_bar (zero when omitted).");
             m.def(
@@ -3299,7 +3341,7 @@ namespace articulus_py
                 [=](Handle& h, const In1<T>& q, const In1<T>& v, const In1<T>& tau, T dt,
                     const std::optional<In2<T>>& external_forces,
                     const articulus::ContactSet<T>* contacts,
-                    const std::optional<In1<T>>& contact_forces, W* workspace) {
+                    const std::optional<In1<T>>& contact_forces, bool keep_factors, W* workspace) {
                     require_size(q, nq(h), "q");
                     require_size(v, nv(h), "v");
                     require_size(tau, nv(h), "tau");
@@ -3309,15 +3351,24 @@ namespace articulus_py
                         contacts, contact_forces, std::optional<In1<T>> { }, 1);
                     auto q_next = vector_output<T>(nb::none(), nq(h));
                     auto v_next = vector_output<T>(nb::none(), nv(h));
-                    articulus::step(h.model, pick_workspace(h, workspace), q.data(), v.data(),
-                        tau.data(), dt, wrenches.data, contact ? &contact.forces : nullptr,
-                        q_next.data, v_next.data);
-                    return nb::make_tuple(q_next.object, v_next.object);
+                    auto& ws = pick_workspace(h, workspace);
+                    if (!keep_factors) {
+                        articulus::step(h.model, ws, q.data(), v.data(), tau.data(), dt,
+                            wrenches.data, contact ? &contact.forces : nullptr, q_next.data,
+                            v_next.data);
+                        return nb::make_tuple(q_next.object, v_next.object);
+                    }
+                    AbaF factors(ws);
+                    articulus::step_keep_factors(h.model, ws, factors, q.data(), v.data(),
+                        tau.data(), dt, q_next.data, v_next.data, wrenches.data,
+                        contact ? &contact.forces : nullptr);
+                    return nb::make_tuple(q_next.object, v_next.object, nb::cast(std::move(factors)));
                 },
                 "model"_a, "q"_a, "v"_a, "tau"_a, "dt"_a, nb::kw_only(), "external_forces"_a = none,
-                "contacts"_a = none, "contact_forces"_a = none, "workspace"_a = none,
-                "(q_next, v_next): one semi-implicit Euler step, v_next = v + dt * aba(q, v, tau), "
-                "q_next = integrate(q, v_next, dt).");
+                "contacts"_a = none, "contact_forces"_a = none, "keep_factors"_a = false,
+                "workspace"_a = none,
+                "(q_next, v_next[, factors]): one semi-implicit Euler step, v_next = v + dt * "
+                "aba(q, v, tau), q_next = integrate(q, v_next, dt).");
             m.def(
                 "step_jvp",
                 [=](Handle& h, const In1<T>& q, const In1<T>& v, const In1<T>& tau,
@@ -3327,7 +3378,7 @@ namespace articulus_py
                     const articulus::ContactSet<T>* contacts,
                     const std::optional<In1<T>>& contact_forces,
                     const std::optional<In1<T>>& contact_force_tangents,
-                    const nb::object& param_tangents, W* workspace) {
+                    const nb::object& param_tangents, const AbaF* factors, W* workspace) {
                     require_size(q, nq(h), "q");
                     require_size(v, nv(h), "v");
                     require_size(tau, nv(h), "tau");
@@ -3345,7 +3396,14 @@ namespace articulus_py
                     auto dq_next = vector_output<T>(nb::none(), nv(h));
                     auto dv_next = vector_output<T>(nb::none(), nv(h));
                     HostParameterTangents<T> params(param_tangents, 1, bodies(h), nv(h), false);
-                    if (params.active()) {
+                    if (factors != nullptr) {
+                        articulus::step_jvp_from_factors(h.model, pick_workspace(h, workspace),
+                            pick_jvp(h, workspace), *factors, q.data(), v.data(), dq.data(),
+                            dv.data(), dtau.data(), dt, q_next.data, v_next.data, dq_next.data,
+                            dv_next.data, wrenches.data, wrench_tangents.data,
+                            contact ? &contact.forces : nullptr,
+                            params.active() ? &params.get() : nullptr);
+                    } else if (params.active()) {
                         articulus::step_jvp(h.model, pick_workspace(h, workspace),
                             pick_jvp(h, workspace), q.data(), v.data(), tau.data(), dq.data(),
                             dv.data(), dtau.data(), params.get(), dt, q_next.data, v_next.data,
@@ -3364,7 +3422,7 @@ namespace articulus_py
                 "model"_a, "q"_a, "v"_a, "tau"_a, "dq"_a, "dv"_a, "dtau"_a, "dt"_a, nb::kw_only(),
                 "external_forces"_a = none, "external_force_tangents"_a = none, "contacts"_a = none,
                 "contact_forces"_a = none, "contact_force_tangents"_a = none,
-                "param_tangents"_a = none, "workspace"_a = none,
+                "param_tangents"_a = none, "factors"_a = none, "workspace"_a = none,
                 "(q_next, v_next, dq_next, dv_next): step and its tangent along (dq, dv, dtau) "
                 "and optional param_tangents.");
             m.def(
@@ -3430,7 +3488,7 @@ namespace articulus_py
                     const std::optional<In2<T>>& external_forces,
                     const articulus::ContactSet<T>* contacts,
                     const std::optional<In1<T>>& contact_forces, const nb::object& param_grads,
-                    W* workspace) {
+                    const AbaF* factors, W* workspace) {
                     require_size(q, nq(h), "q");
                     require_size(v, nv(h), "v");
                     require_size(tau, nv(h), "tau");
@@ -3452,7 +3510,14 @@ namespace articulus_py
                         force_bar = fb.object;
                     }
                     HostParameterCotangents<T> pgrads(param_grads, 1, bodies(h), nv(h), false);
-                    if (pgrads.active()) {
+                    if (factors != nullptr) {
+                        articulus::step_vjp_from_factors(h.model, pick_workspace(h, workspace),
+                            pick_vjp(h, workspace), *factors, q.data(), v.data(), tau.data(), dt,
+                            v_next.data(), q_next_bar ? q_next_bar->data() : nullptr,
+                            v_next_bar ? v_next_bar->data() : nullptr, q_bar.data, v_bar.data,
+                            tau_bar.data, wrenches.data, contact ? &contact.forces : nullptr,
+                            pgrads.active() ? &pgrads.get() : nullptr);
+                    } else if (pgrads.active()) {
                         articulus::step_vjp(h.model, pick_workspace(h, workspace),
                             pick_vjp(h, workspace), q.data(), v.data(), tau.data(), dt,
                             v_next.data(), q_next_bar ? q_next_bar->data() : nullptr,
@@ -3475,7 +3540,7 @@ namespace articulus_py
                 "model"_a, "q"_a, "v"_a, "tau"_a, "dt"_a, "v_next"_a, nb::kw_only(),
                 "q_next_bar"_a = none, "v_next_bar"_a = none, "external_forces"_a = none,
                 "contacts"_a = none, "contact_forces"_a = none, "param_grads"_a = none,
-                "workspace"_a = none,
+                "factors"_a = none, "workspace"_a = none,
                 "`(q_bar, v_bar, tau_bar[, contact_force_bar][, param_grads])`: cotangents of "
                 "step's inputs.");
             m.def(
@@ -3520,7 +3585,7 @@ namespace articulus_py
                     const std::optional<In1<T>>& lambda_guess,
                     const std::optional<In2<T>>& external_forces,
                     const articulus::ContactSet<T>* applied,
-                    const std::optional<In1<T>>& applied_forces, W* workspace) {
+                    const std::optional<In1<T>>& applied_forces, bool keep_factors, W* workspace) {
                     require_size(q, nq(h), "q");
                     require_size(v, nv(h), "v");
                     require_size(tau, nv(h), "tau");
@@ -3532,18 +3597,27 @@ namespace articulus_py
                     auto lambda = vector_output<T>(nb::none(), rows_of(contacts));
                     const auto s = with_guess(contacts, settings, lambda_guess, lambda.data,
                         "lambda_guess must have shape (force_dimension,)");
-                    const auto result = articulus::constrained_step(h.model,
-                        pick_workspace(h, workspace), contacts, q.data(), v.data(), tau.data(), dt,
-                        s, q_next.data, v_next.data, lambda.data, refs(contacts, references),
-                        app ? &app.forces : nullptr, wrenches.data);
-                    return nb::make_tuple(
-                        q_next.object, v_next.object, lambda.object, PyConstraintResult(result));
+                    if (!keep_factors) {
+                        const auto result = articulus::constrained_step(h.model,
+                            pick_workspace(h, workspace), contacts, q.data(), v.data(), tau.data(),
+                            dt, s, q_next.data, v_next.data, lambda.data,
+                            refs(contacts, references), app ? &app.forces : nullptr, wrenches.data);
+                        return nb::make_tuple(q_next.object, v_next.object, lambda.object,
+                            PyConstraintResult(result));
+                    }
+                    ConstrainedF factors(h.model, contacts);
+                    const auto result = articulus::constrained_step_keep_factors(h.model,
+                        pick_workspace(h, workspace), contacts, factors, q.data(), v.data(),
+                        tau.data(), dt, s, q_next.data, v_next.data, lambda.data,
+                        refs(contacts, references), app ? &app.forces : nullptr, wrenches.data);
+                    return nb::make_tuple(q_next.object, v_next.object, lambda.object,
+                        PyConstraintResult(result), nb::cast(std::move(factors)));
                 },
                 "model"_a, "contacts"_a, "q"_a, "v"_a, "tau"_a, "dt"_a, nb::kw_only(),
                 "settings"_a = none, "references"_a = none, "lambda_guess"_a = none,
                 "external_forces"_a = none, "applied"_a = none, "applied_forces"_a = none,
-                "workspace"_a = none,
-                "(q_next, v_next, lambda, result): one semi-implicit Euler step of "
+                "keep_factors"_a = false, "workspace"_a = none,
+                "(q_next, v_next, lambda, result[, factors]): one semi-implicit Euler step of "
                 "constrained_aba.");
             m.def(
                 "constrained_step_jvp",
@@ -3557,7 +3631,7 @@ namespace articulus_py
                     const articulus::ContactSet<T>* applied,
                     const std::optional<In1<T>>& applied_forces,
                     const std::optional<In1<T>>& applied_force_tangents,
-                    const nb::object& param_tangents, W* workspace) {
+                    const nb::object& param_tangents, const ConstrainedF* factors, W* workspace) {
                     require_size(q, nq(h), "q");
                     require_size(v, nv(h), "v");
                     require_size(tau, nv(h), "tau");
@@ -3578,19 +3652,30 @@ namespace articulus_py
                     const auto s = with_guess(contacts, settings, lambda_guess, lambda.data,
                         "lambda_guess must have shape (force_dimension,)");
                     HostParameterTangents<T> params(param_tangents, 1, bodies(h), nv(h), false);
-                    const auto result = params.active()
-                        ? articulus::constrained_step_jvp(h.model, pick_workspace(h, workspace),
-                              pick_jvp(h, workspace), contacts, q.data(), v.data(), tau.data(),
-                              dq.data(), dv.data(), dtau.data(), params.get(), dt, s, q_next.data,
-                              v_next.data, lambda.data, dq_next.data, dv_next.data, dlambda.data,
-                              refs(contacts, references), app ? &app.forces : nullptr,
-                              wrenches.data, wrench_tangents.data)
-                        : articulus::constrained_step_jvp(h.model, pick_workspace(h, workspace),
-                              pick_jvp(h, workspace), contacts, q.data(), v.data(), tau.data(),
-                              dq.data(), dv.data(), dtau.data(), dt, s, q_next.data, v_next.data,
-                              lambda.data, dq_next.data, dv_next.data, dlambda.data,
-                              refs(contacts, references), app ? &app.forces : nullptr,
-                              wrenches.data, wrench_tangents.data);
+                    const auto result = factors != nullptr
+                        ? articulus::constrained_step_jvp_from_factors(h.model,
+                              pick_workspace(h, workspace), pick_jvp(h, workspace), contacts,
+                              *factors, q.data(), v.data(), dq.data(), dv.data(), dtau.data(), dt,
+                              s, q_next.data, v_next.data, lambda.data, dq_next.data, dv_next.data,
+                              dlambda.data, refs(contacts, references), app ? &app.forces : nullptr,
+                              wrenches.data, wrench_tangents.data,
+                              params.active() ? &params.get() : nullptr)
+                        : (params.active()
+                                  ? articulus::constrained_step_jvp(h.model,
+                                        pick_workspace(h, workspace), pick_jvp(h, workspace),
+                                        contacts, q.data(), v.data(), tau.data(), dq.data(),
+                                        dv.data(), dtau.data(), params.get(), dt, s, q_next.data,
+                                        v_next.data, lambda.data, dq_next.data, dv_next.data,
+                                        dlambda.data, refs(contacts, references),
+                                        app ? &app.forces : nullptr, wrenches.data,
+                                        wrench_tangents.data)
+                                  : articulus::constrained_step_jvp(h.model,
+                                        pick_workspace(h, workspace), pick_jvp(h, workspace),
+                                        contacts, q.data(), v.data(), tau.data(), dq.data(),
+                                        dv.data(), dtau.data(), dt, s, q_next.data, v_next.data,
+                                        lambda.data, dq_next.data, dv_next.data, dlambda.data,
+                                        refs(contacts, references), app ? &app.forces : nullptr,
+                                        wrenches.data, wrench_tangents.data));
                     return nb::make_tuple(q_next.object, v_next.object, lambda.object,
                         dq_next.object, dv_next.object, dlambda.object, PyConstraintResult(result));
                 },
@@ -3598,7 +3683,7 @@ namespace articulus_py
                 nb::kw_only(), "settings"_a = none, "references"_a = none, "lambda_guess"_a = none,
                 "external_forces"_a = none, "external_force_tangents"_a = none, "applied"_a = none,
                 "applied_forces"_a = none, "applied_force_tangents"_a = none,
-                "param_tangents"_a = none, "workspace"_a = none,
+                "param_tangents"_a = none, "factors"_a = none, "workspace"_a = none,
                 "(q_next, v_next, lambda, dq_next, dv_next, dlambda, result): constrained_step "
                 "and its tangent.");
             m.def(
@@ -3676,7 +3761,7 @@ namespace articulus_py
                     const std::optional<In2<T>>& external_forces,
                     const articulus::ContactSet<T>* applied,
                     const std::optional<In1<T>>& applied_forces, const nb::object& param_grads,
-                    W* workspace) {
+                    const ConstrainedF* factors, W* workspace) {
                     require_size(q, nq(h), "q");
                     require_size(v, nv(h), "v");
                     require_size(tau, nv(h), "tau");
@@ -3701,21 +3786,35 @@ namespace articulus_py
                     const auto s = with_guess(contacts, settings, lambda_guess, lambda.data,
                         "lambda_guess must have shape (force_dimension,)");
                     HostParameterCotangents<T> pgrads(param_grads, 1, bodies(h), nv(h), false);
-                    const auto result = pgrads.active()
-                        ? articulus::constrained_step_vjp(h.model, pick_workspace(h, workspace),
-                              pick_vjp(h, workspace), contacts, q.data(), v.data(), tau.data(), dt,
-                              v_next.data(), q_next_bar ? q_next_bar->data() : nullptr,
-                              v_next_bar ? v_next_bar->data() : nullptr,
-                              lambda_bar ? lambda_bar->data() : nullptr, s, lambda.data, q_bar.data,
-                              v_bar.data, tau_bar.data, pgrads.get(), refs(contacts, references),
-                              app ? &app.forces : nullptr, wrenches.data)
-                        : articulus::constrained_step_vjp(h.model, pick_workspace(h, workspace),
-                              pick_vjp(h, workspace), contacts, q.data(), v.data(), tau.data(), dt,
-                              v_next.data(), q_next_bar ? q_next_bar->data() : nullptr,
+                    const auto result = factors != nullptr
+                        ? articulus::constrained_step_vjp_from_factors(h.model,
+                              pick_workspace(h, workspace), pick_vjp(h, workspace), contacts,
+                              *factors, q.data(), v.data(), dt, v_next.data(),
+                              q_next_bar ? q_next_bar->data() : nullptr,
                               v_next_bar ? v_next_bar->data() : nullptr,
                               lambda_bar ? lambda_bar->data() : nullptr, s, lambda.data, q_bar.data,
                               v_bar.data, tau_bar.data, refs(contacts, references),
-                              app ? &app.forces : nullptr, wrenches.data);
+                              app ? &app.forces : nullptr, wrenches.data,
+                              pgrads.active() ? &pgrads.get() : nullptr)
+                        : (pgrads.active()
+                                  ? articulus::constrained_step_vjp(h.model,
+                                        pick_workspace(h, workspace), pick_vjp(h, workspace),
+                                        contacts, q.data(), v.data(), tau.data(), dt, v_next.data(),
+                                        q_next_bar ? q_next_bar->data() : nullptr,
+                                        v_next_bar ? v_next_bar->data() : nullptr,
+                                        lambda_bar ? lambda_bar->data() : nullptr, s, lambda.data,
+                                        q_bar.data, v_bar.data, tau_bar.data, pgrads.get(),
+                                        refs(contacts, references), app ? &app.forces : nullptr,
+                                        wrenches.data)
+                                  : articulus::constrained_step_vjp(h.model,
+                                        pick_workspace(h, workspace), pick_vjp(h, workspace),
+                                        contacts, q.data(), v.data(), tau.data(), dt, v_next.data(),
+                                        q_next_bar ? q_next_bar->data() : nullptr,
+                                        v_next_bar ? v_next_bar->data() : nullptr,
+                                        lambda_bar ? lambda_bar->data() : nullptr, s, lambda.data,
+                                        q_bar.data, v_bar.data, tau_bar.data,
+                                        refs(contacts, references), app ? &app.forces : nullptr,
+                                        wrenches.data));
                     nb::object out = app ? nb::make_tuple(lambda.object, q_bar.object, v_bar.object,
                                                tau_bar.object, app_bar, PyConstraintResult(result))
                                          : nb::make_tuple(lambda.object, q_bar.object, v_bar.object,
@@ -3726,7 +3825,7 @@ namespace articulus_py
                 "q_next_bar"_a = none, "v_next_bar"_a = none, "lambda_bar"_a = none,
                 "settings"_a = none, "references"_a = none, "lambda_guess"_a = none,
                 "external_forces"_a = none, "applied"_a = none, "applied_forces"_a = none,
-                "param_grads"_a = none, "workspace"_a = none,
+                "param_grads"_a = none, "factors"_a = none, "workspace"_a = none,
                 "(lambda, q_bar, v_bar, tau_bar[, applied_force_bar], result[, param_grads]): "
                 "cotangents of constrained_step.");
             m.def(

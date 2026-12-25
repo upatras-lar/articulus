@@ -454,3 +454,115 @@ def test_torch_and_jax_plane_and_vector_baumgarte():
                 assert abs(grad_dot - fd) / max(abs(fd), 1.0) < 1e-6
                 _, jvp_val = jax.jvp(loss_fn, (xi0_j, qj0_j, v0_j, t0_j), (d_xi, d_qj, d_v, d_t))
                 assert abs(float(jvp_val) - grad_dot) / max(abs(grad_dot), 1.0) < 1e-10
+
+
+def test_scalar_factor_reuse_jvp_and_vjp():
+    """Verify keep_factors=True + factors=... matches standard JVP/VJP to machine precision
+    for step, constrained_step (FULL & PLANE, flat & tilted, G1 & Go2, redundant contacts),
+    and impulse_dynamics."""
+    rng = np.random.default_rng(77)
+    dt = 0.01
+    _rand_q = lambda m, r: np.asarray(arti.integrate(m, arti.neutral(m), 0.1 * r.normal(size=m.nv), 1.0))
+
+    for robot_name, builder in (("g1", _make_g1), ("go2", _make_go2)):
+        m, cs, frames = builder()
+        ws = arti.Workspace(m)
+        q = _rand_q(m, rng)
+        v = 0.2 * rng.normal(size=m.nv)
+        tau = rng.normal(size=m.nv)
+        dq = rng.normal(size=m.nv)
+        dv = rng.normal(size=m.nv)
+        dtau = rng.normal(size=m.nv)
+        qnb = rng.normal(size=m.nv)
+        vnb = rng.normal(size=m.nv)
+        lb = rng.normal(size=cs.force_dimension)
+        ext = 0.1 * rng.normal(size=(m.num_bodies, 6))
+        dext = 0.1 * rng.normal(size=(m.num_bodies, 6))
+
+        # 1. Unconstrained step (with external forces + parameter tangents/grads)
+        qn0, vn0 = arti.step(m, q, v, tau, dt, external_forces=ext, workspace=ws)
+        qn1, vn1, sfac = arti.step(m, q, v, tau, dt, external_forces=ext, keep_factors=True, workspace=ws)
+        np.testing.assert_allclose(qn1, qn0, atol=1e-14, rtol=1e-14)
+        np.testing.assert_allclose(vn1, vn0, atol=1e-14, rtol=1e-14)
+
+        j0 = arti.step_jvp(m, q, v, tau, dq, dv, dtau, dt, external_forces=ext, external_force_tangents=dext, workspace=ws)
+        j1 = arti.step_jvp(m, q, v, tau, dq, dv, dtau, dt, external_forces=ext, external_force_tangents=dext, factors=sfac, workspace=ws)
+        for a, b in zip(j0, j1):
+            np.testing.assert_allclose(b, a, atol=1e-13, rtol=1e-13)
+
+        v0 = arti.step_vjp(m, q, v, tau, dt, vn0, q_next_bar=qnb, v_next_bar=vnb, external_forces=ext, workspace=ws)
+        v1 = arti.step_vjp(m, q, v, tau, dt, vn0, q_next_bar=qnb, v_next_bar=vnb, external_forces=ext, factors=sfac, workspace=ws)
+        for a, b in zip(v0, v1):
+            np.testing.assert_allclose(b, a, atol=1e-13, rtol=1e-13)
+
+        # 2. Constrained step (PLANE flat, PLANE tilted, FULL anisotropic)
+        refs = _tilted_references(len(frames), seed=310)
+        for st, r_arg in (
+            (arti.ConstraintSettings(solver=arti.ConstraintSolver.DIRECT, mu=0.0, Kp=400.0, Kd=40.0, baumgarte_mode=arti.BaumgarteMode.PLANE), None),
+            (arti.ConstraintSettings(solver=arti.ConstraintSolver.DIRECT, mu=0.0, Kp=(120.0, 180.0, 0.0, 0.0, 0.0, 300.0), Kd=(5.0, 6.0, 7.0, 8.0, 9.0, 10.0), baumgarte_mode=arti.BaumgarteMode.PLANE), refs),
+            (arti.ConstraintSettings(solver=arti.ConstraintSolver.DIRECT, mu=0.0, Kp=(40.0, 60.0, 80.0, 100.0, 120.0, 140.0), Kd=15.0, baumgarte_mode=arti.BaumgarteMode.FULL), refs),
+        ):
+            c0 = arti.constrained_step(m, cs, q, v, tau, dt, settings=st, references=r_arg, external_forces=ext, workspace=ws)
+            c1 = arti.constrained_step(m, cs, q, v, tau, dt, settings=st, references=r_arg, external_forces=ext, keep_factors=True, workspace=ws)
+            cfac = c1[4]
+            for a, b in zip(c0[:3], c1[:3]):
+                np.testing.assert_allclose(b, a, atol=1e-13, rtol=1e-13)
+
+            cj0 = arti.constrained_step_jvp(m, cs, q, v, tau, dq, dv, dtau, dt, settings=st, references=r_arg, external_forces=ext, external_force_tangents=dext, workspace=ws)
+            cj1 = arti.constrained_step_jvp(m, cs, q, v, tau, dq, dv, dtau, dt, settings=st, references=r_arg, external_forces=ext, external_force_tangents=dext, factors=cfac, workspace=ws)
+            for a, b in zip(cj0[:6], cj1[:6]):
+                np.testing.assert_allclose(b, a, atol=1e-12, rtol=1e-12)
+
+            cv0 = arti.constrained_step_vjp(m, cs, q, v, tau, dt, c0[1], q_next_bar=qnb, v_next_bar=vnb, lambda_bar=lb, settings=st, references=r_arg, external_forces=ext, workspace=ws)
+            cv1 = arti.constrained_step_vjp(m, cs, q, v, tau, dt, c0[1], q_next_bar=qnb, v_next_bar=vnb, lambda_bar=lb, settings=st, references=r_arg, external_forces=ext, factors=cfac, workspace=ws)
+            for a, b in zip(cv0[:4], cv1[:4]):
+                np.testing.assert_allclose(b, a, atol=1e-12, rtol=1e-12)
+
+        # 3. Impulse dynamics (restitution=0.0 and 0.25)
+        st_imp = arti.ConstraintSettings(solver=arti.ConstraintSolver.DIRECT, mu=0.0)
+        for rest in (0.0, 0.25):
+            i0 = arti.impulse_dynamics(m, cs, q, v, restitution=rest, settings=st_imp, workspace=ws)
+            i1 = arti.impulse_dynamics(m, cs, q, v, restitution=rest, settings=st_imp, keep_factors=True, workspace=ws)
+            ifac = i1[3]
+            np.testing.assert_allclose(i1[0], i0[0], atol=1e-13, rtol=1e-13)
+            np.testing.assert_allclose(i1[1], i0[1], atol=1e-13, rtol=1e-13)
+
+            ij0 = arti.impulse_dynamics_jvp(m, cs, q, v, dq, dv, restitution=rest, settings=st_imp, workspace=ws)
+            ij1 = arti.impulse_dynamics_jvp(m, cs, q, v, dq, dv, restitution=rest, settings=st_imp, factors=ifac, workspace=ws)
+            for a, b in zip(ij0[:4], ij1[:4]):
+                np.testing.assert_allclose(b, a, atol=1e-12, rtol=1e-12)
+
+            iv0 = arti.impulse_dynamics_vjp(m, cs, q, v, vnb, impulse_bar=lb, restitution=rest, settings=st_imp, workspace=ws)
+            iv1 = arti.impulse_dynamics_vjp(m, cs, q, v, vnb, impulse_bar=lb, restitution=rest, settings=st_imp, factors=ifac, workspace=ws)
+            for a, b in zip(iv0[:4], iv1[:4]):
+                np.testing.assert_allclose(b, a, atol=1e-12, rtol=1e-12)
+
+        # 4. Recursive solver rejects scalar keep_factors cleanly
+        st_rec = arti.ConstraintSettings(solver=arti.ConstraintSolver.RECURSIVE)
+        with pytest.raises(ValueError):
+            arti.constrained_step(m, cs, q, v, tau, dt, settings=st_rec, keep_factors=True, workspace=ws)
+
+    # 5. Redundant contacts (pseudo-inverse path: duplicate foot contact on G1)
+    m, _, frames = _make_g1()
+    cs_red = arti.ContactSet(m, [(frames[0], arti.ContactKind.WRENCH, arti.ReferenceFrame.LOCAL_WORLD_ALIGNED),
+                                 (frames[0], arti.ContactKind.WRENCH, arti.ReferenceFrame.LOCAL_WORLD_ALIGNED)])
+    q = _rand_q(m, rng)
+    v = 0.1 * rng.normal(size=m.nv)
+    tau = rng.normal(size=m.nv)
+    dq = rng.normal(size=m.nv)
+    dv = rng.normal(size=m.nv)
+    dtau = rng.normal(size=m.nv)
+    qnb = rng.normal(size=m.nv)
+    vnb = rng.normal(size=m.nv)
+    lb = rng.normal(size=cs_red.force_dimension)
+    st_red = arti.ConstraintSettings(solver=arti.ConstraintSolver.DIRECT, mu=0.0, Kp=200.0, Kd=20.0, baumgarte_mode=arti.BaumgarteMode.PLANE)
+    c0 = arti.constrained_step(m, cs_red, q, v, tau, dt, settings=st_red)
+    c1 = arti.constrained_step(m, cs_red, q, v, tau, dt, settings=st_red, keep_factors=True)
+    cj0 = arti.constrained_step_jvp(m, cs_red, q, v, tau, dq, dv, dtau, dt, settings=st_red)
+    cj1 = arti.constrained_step_jvp(m, cs_red, q, v, tau, dq, dv, dtau, dt, settings=st_red, factors=c1[4])
+    cv0 = arti.constrained_step_vjp(m, cs_red, q, v, tau, dt, c0[1], q_next_bar=qnb, v_next_bar=vnb, lambda_bar=lb, settings=st_red)
+    cv1 = arti.constrained_step_vjp(m, cs_red, q, v, tau, dt, c0[1], q_next_bar=qnb, v_next_bar=vnb, lambda_bar=lb, settings=st_red, factors=c1[4])
+    for a, b in zip(cj0[:6], cj1[:6]):
+        np.testing.assert_allclose(b, a, atol=1e-11, rtol=1e-11)
+    for a, b in zip(cv0[:4], cv1[:4]):
+        np.testing.assert_allclose(b, a, atol=1e-11, rtol=1e-11)
