@@ -52,9 +52,9 @@ namespace
         batch.upload_dq(b.dq);
         batch.upload_dv(b.dv);
         batch.upload_dtau(in.dtau);
-        const ConstraintSettings<T> settings = settings_of<T>(c.baumgarte, c.solver);
+        const ConstraintSettings<T> settings = case_settings<T>(c);
         DeviceArray<T> refs(references), a_bar(b.y_bar), lambda_bar(in.r_bar);
-        const T* refs_data = c.baumgarte ? refs.data : nullptr;
+        const T* refs_data = case_uses_refs(c) ? refs.data : nullptr;
 
         std::map<std::string, DeviceArray<T>> arrays;
         const auto slot = [&](const char* name, int size_per_robot) -> T* {
@@ -1038,8 +1038,101 @@ namespace
             "cuda constrained_step_jvp mimic direct+baumgarte");
     }
 
+    template <class T> void test_baumgarte_modes()
+    {
+        const articulus::Model<T> model
+            = with_contact_frames(models::floating_hinge<double>().template cast<T>());
+        const int size = 11;
+        const cu::DeviceModel<T> device(model);
+        cu::Batch<T> batch(device, size);
+        const std::vector<articulus::Model<T>> models(size, model);
+
+        // Floating hinge has 7 DoF: test 6D Wrench (6 rows) and 2x 3D Points (6 rows), both full rank.
+        const std::vector<std::vector<articulus::Contact>> contact_sets = {
+            { { model.frame_index("contact_tip"), ContactKind::Wrench,
+                ReferenceFrame::LocalWorldAligned } },
+            { { model.frame_index("contact_tip"), ContactKind::Point,
+                  ReferenceFrame::LocalWorldAligned },
+                { model.frame_index("contact_middle"), ContactKind::Point,
+                    ReferenceFrame::Local } },
+        };
+        for (std::size_t ci = 0; ci < contact_sets.size(); ++ci) {
+            for (const auto solver :
+                { articulus::ConstraintSolver::Direct, articulus::ConstraintSolver::Recursive }) {
+                for (const auto variant : { BaumgarteVariant::FullAniso,
+                         BaumgarteVariant::PlaneFlat, BaumgarteVariant::PlaneTilted }) {
+                    const Case c { contact_sets[ci], true, solver, variant };
+                    compare(model, batch, device, models, c,
+                        std::string("cuda_baumgarte_mode_") + std::to_string(ci) + "_"
+                            + std::to_string(int(solver)) + "_" + std::to_string(int(variant)));
+                }
+            }
+        }
+
+        // Also verify CUDA kept-factors step (keep + vjp_from_factors) with Plane & FullAniso!
+        const auto& contacts = contact_sets[0];
+        const articulus::ContactSet<T> set(model, contacts);
+        const int nv = model.nv(), nq = model.nq(), dim = set.force_dimension();
+        const ContactInputs<T> in(model, size, dim, 273);
+        const std::vector<T> refs_host
+            = references_of<T>(size, static_cast<int>(contacts.size()), 274);
+        const T dt = T(0.01);
+        const T tol = sizeof(T) < 8 ? T(1e-2) : T(1e-9);
+        const std::size_t n = static_cast<std::size_t>(nv) * size;
+        const std::size_t m = static_cast<std::size_t>(dim) * size;
+
+        articulus::BatchState<T> state(model, size);
+        state.q = in.base.q;
+        state.v = in.base.v;
+        state.tau = in.tau;
+        batch.upload_contacts(set);
+        DeviceArray<T> refs_dev(refs_host), qnb(in.base.dq), vnb(in.base.dv), lb(in.r_bar);
+
+        for (const auto variant : { BaumgarteVariant::PlaneFlat, BaumgarteVariant::PlaneTilted,
+                 BaumgarteVariant::FullAniso }) {
+            const Case c { contacts, true, articulus::ConstraintSolver::Direct, variant };
+            const ConstraintSettings<T> st = case_settings<T>(c);
+            const T* rptr = case_uses_refs(c) ? refs_dev.data : nullptr;
+
+            DeviceArray<T> qn0(static_cast<std::size_t>(nq) * size), vn0(n), lam0(m), lam_v0(m),
+                qb0(n), vb0(n), tb0(n);
+            batch.upload_state(state);
+            batch.upload_tau(state);
+            cu::constrained_step(device, batch, st, dt, qn0.data, vn0.data, lam0.data, rptr);
+            cu::constrained_step_vjp(device, batch, st, dt, vn0.data, qnb.data, vnb.data, lb.data,
+                lam_v0.data, qb0.data, vb0.data, tb0.data, rptr);
+
+            cu::ConstrainedAbaFactors<T> factors(device, batch, st.solver);
+            DeviceArray<T> qn1(static_cast<std::size_t>(nq) * size), vn1(n), lam1(m), qb1(n),
+                vb1(n), tb1(n);
+            batch.upload_state(state);
+            batch.upload_tau(state);
+            cu::constrained_step_keep_factors(
+                device, batch, st, dt, qn1.data, vn1.data, lam1.data, rptr, factors);
+            cu::constrained_step_vjp_from_factors(device, batch, st, dt, vn1.data, qnb.data,
+                vnb.data, lb.data, lam1.data, qb1.data, vb1.data, tb1.data, rptr, factors);
+
+            const auto check_dev = [&](const DeviceArray<T>& a, const DeviceArray<T>& b,
+                                       const char* what) {
+                const auto xa = a.download(), xb = b.download();
+                for (std::size_t i = 0; i < xa.size(); ++i) {
+                    expect_near(xa[i], xb[i], tol * (T(1) + std::abs(xb[i])),
+                        std::string("cuda kept plane ") + what);
+                }
+            };
+            check_dev(qn1, qn0, "qn");
+            check_dev(vn1, vn0, "vn");
+            check_dev(lam1, lam0, "lam");
+            check_dev(qb1, qb0, "qb");
+            check_dev(vb1, vb0, "vb");
+            check_dev(tb1, tb0, "tb");
+        }
+        batch.clear_contacts();
+    }
+
     template <class T> void add_cases(TestCases& cases, const std::string& suffix)
     {
+        cases.push_back({ "baumgarte_modes" + suffix, [] { test_baumgarte_modes<T>(); } });
         cases.push_back(
             { "constrained_step_jvp" + suffix, [] { test_constrained_step_jvp<T>(); } });
         cases.push_back({ "indefinite_inertia_is_poisoned" + suffix,

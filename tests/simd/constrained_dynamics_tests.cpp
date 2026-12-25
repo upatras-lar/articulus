@@ -43,10 +43,10 @@ namespace articulus_test::simd_constrained
             const Inputs<T>& b = in.base;
             const int batch = b.batch, nv = b.nv, dim = in.dimension;
             const articulus::ContactSet<T> set(model, c.contacts);
-            const ConstraintSettings<T> settings = settings_of<T>(c.baumgarte, c.solver);
+            const ConstraintSettings<T> settings = case_settings<T>(c);
             const auto &q = b.q, &v = b.v, &dq = b.dq, &dv = b.dv, &bar = b.y_bar, &tau = in.tau,
                        &dtau = in.dtau, &r_bar = in.r_bar;
-            const T* refs = c.baumgarte ? references.data() : nullptr;
+            const T* refs = case_uses_refs(c) ? references.data() : nullptr;
             Results<T> out;
             const auto slot = [&](const char* name, int size) -> T* {
                 auto& values = out[name];
@@ -902,8 +902,83 @@ namespace articulus_test::simd_constrained
         }
     }
 
+    template <class T, int Width> void test_baumgarte_modes()
+    {
+        const articulus::Model<T> model
+            = with_contact_frames(models::floating_hinge<double>().template cast<T>());
+        const int batch = 2 * Width + 1;
+        articulus::simd::Workspace<T, Width> ws(model, batch);
+        const std::vector<articulus::Model<T>> models(batch, model);
+
+        // Floating hinge has 7 DoF: test 6D Wrench (6 rows) and 2x 3D Points (6 rows), both full rank.
+        const std::vector<std::vector<articulus::Contact>> contact_sets = {
+            { { model.frame_index("contact_tip"), ContactKind::Wrench,
+                ReferenceFrame::LocalWorldAligned } },
+            { { model.frame_index("contact_tip"), ContactKind::Point,
+                  ReferenceFrame::LocalWorldAligned },
+                { model.frame_index("contact_middle"), ContactKind::Point,
+                    ReferenceFrame::Local } },
+        };
+        for (std::size_t ci = 0; ci < contact_sets.size(); ++ci) {
+            for (const auto solver :
+                { articulus::ConstraintSolver::Direct, articulus::ConstraintSolver::Recursive }) {
+                for (const auto variant : { BaumgarteVariant::FullAniso,
+                         BaumgarteVariant::PlaneFlat, BaumgarteVariant::PlaneTilted }) {
+                    const Case c { contact_sets[ci], true, solver, variant };
+                    compare(model, ws, models, c,
+                        std::string("baumgarte_mode_") + std::to_string(ci) + "_"
+                            + std::to_string(int(solver)) + "_" + std::to_string(int(variant)));
+                }
+            }
+        }
+
+        // Also verify SIMD direct kept-factors step (keep + vjp_from_factors) with Plane mode.
+        const auto& contacts = contact_sets[0];
+        const articulus::ContactSet<T> set(model, contacts);
+        const int nv = model.nv(), nq = model.nq(), dim = set.force_dimension();
+        const ContactInputs<T> in(model, batch, dim, 173);
+        const std::vector<T> refs = references_of<T>(batch, static_cast<int>(contacts.size()), 174);
+        const T dt = T(0.01);
+        const T tol = sizeof(T) < 8 ? T(1e-2) : T(1e-9);
+        for (const auto variant : { BaumgarteVariant::PlaneFlat, BaumgarteVariant::PlaneTilted,
+                 BaumgarteVariant::FullAniso }) {
+            const Case c { contacts, true, articulus::ConstraintSolver::Direct, variant };
+            const ConstraintSettings<T> st = case_settings<T>(c);
+            const T* rptr = case_uses_refs(c) ? refs.data() : nullptr;
+            std::vector<T> qn0(static_cast<std::size_t>(nq) * batch),
+                vn0(static_cast<std::size_t>(nv) * batch),
+                lam0(static_cast<std::size_t>(dim) * batch),
+                lam_v0(static_cast<std::size_t>(dim) * batch),
+                qb0(static_cast<std::size_t>(nv) * batch),
+                vb0(static_cast<std::size_t>(nv) * batch),
+                tb0(static_cast<std::size_t>(nv) * batch);
+            articulus::simd::constrained_step(model, ws, set, in.base.q.data(), in.base.v.data(),
+                in.tau.data(), dt, st, qn0.data(), vn0.data(), lam0.data(), rptr);
+            articulus::simd::constrained_step_vjp(model, ws, set, in.base.q.data(),
+                in.base.v.data(), in.tau.data(), dt, vn0.data(), in.base.dq.data(),
+                in.base.dv.data(), in.r_bar.data(), st, lam_v0.data(), qb0.data(), vb0.data(),
+                tb0.data(), rptr);
+
+            articulus::simd::ConstrainedAbaFactors<T, Width> factors(model, set, ws, st.solver);
+            std::vector<T> qn1(qn0.size()), vn1(vn0.size()), lam1(lam0.size()),
+                qb1(qb0.size()), vb1(vb0.size()), tb1(tb0.size());
+            articulus::simd::constrained_step_keep_factors(model, ws, set, factors,
+                in.base.q.data(), in.base.v.data(), in.tau.data(), dt, st, qn1.data(), vn1.data(),
+                lam1.data(), rptr);
+            articulus::simd::constrained_step_vjp_from_factors(model, ws, set, factors,
+                in.base.q.data(), in.base.v.data(), dt, vn1.data(), in.base.dq.data(),
+                in.base.dv.data(), in.r_bar.data(), st, qb1.data(), vb1.data(), tb1.data(), rptr);
+            for (std::size_t i = 0; i < qb0.size(); ++i) {
+                expect_near(qb1[i], qb0[i], tol * (T(1) + std::abs(qb0[i])), "simd kept plane qb");
+                expect_near(vb1[i], vb0[i], tol * (T(1) + std::abs(vb0[i])), "simd kept plane vb");
+                expect_near(tb1[i], tb0[i], tol * (T(1) + std::abs(tb0[i])), "simd kept plane tb");
+            }
+        }
+    }
+
     template <class T, int Width> void add_cases(TestCases& cases, const std::string& suffix)
     {
+        cases.push_back({ "baumgarte_modes" + suffix, [] { test_baumgarte_modes<T, Width>(); } });
         cases.push_back({ "indefinite_inertia_is_poisoned" + suffix,
             [] { test_indefinite_inertia_is_poisoned<T, Width>(); } });
         cases.push_back({ "warm_start" + suffix, [] {

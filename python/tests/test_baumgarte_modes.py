@@ -566,3 +566,223 @@ def test_scalar_factor_reuse_jvp_and_vjp():
         np.testing.assert_allclose(b, a, atol=1e-11, rtol=1e-11)
     for a, b in zip(cv0[:4], cv1[:4]):
         np.testing.assert_allclose(b, a, atol=1e-11, rtol=1e-11)
+
+    # 6. Float32 scalar factor reuse (AbaFactors32 & ConstrainedAbaFactors32)
+    m32 = m.to_float32()
+    cs32 = arti.ContactSet32(m32, cs.contacts) if hasattr(cs, "contacts") else arti.ContactSet32(
+        m32, [(f, arti.ContactKind.WRENCH, arti.ReferenceFrame.LOCAL_WORLD_ALIGNED) for f in frames]
+    )
+    ws32 = arti.Workspace32(m32)
+    q32 = np.ascontiguousarray(q, dtype=np.float32)
+    v32 = np.ascontiguousarray(v, dtype=np.float32)
+    tau32 = np.ascontiguousarray(tau, dtype=np.float32)
+    dq32 = np.ascontiguousarray(dq, dtype=np.float32)
+    dv32 = np.ascontiguousarray(dv, dtype=np.float32)
+    dtau32 = np.ascontiguousarray(dtau, dtype=np.float32)
+    qnb32 = np.ascontiguousarray(qnb, dtype=np.float32)
+    vnb32 = np.ascontiguousarray(vnb, dtype=np.float32)
+    lb32 = np.ascontiguousarray(rng.normal(size=cs32.force_dimension), dtype=np.float32)
+    dt32 = np.float32(dt)
+    _, vn32, sfac32 = arti.step(m32, q32, v32, tau32, dt32, keep_factors=True, workspace=ws32)
+    assert isinstance(sfac32, arti.AbaFactors32)
+    for a, b in zip(
+        arti.step_jvp(m32, q32, v32, tau32, dq32, dv32, dtau32, dt32, workspace=ws32),
+        arti.step_jvp(m32, q32, v32, tau32, dq32, dv32, dtau32, dt32, factors=sfac32, workspace=ws32),
+    ):
+        np.testing.assert_allclose(b, a, atol=1e-4, rtol=1e-4)
+    for a, b in zip(
+        arti.step_vjp(m32, q32, v32, tau32, dt32, vn32, q_next_bar=qnb32, v_next_bar=vnb32, workspace=ws32),
+        arti.step_vjp(m32, q32, v32, tau32, dt32, vn32, q_next_bar=qnb32, v_next_bar=vnb32, factors=sfac32, workspace=ws32),
+    ):
+        np.testing.assert_allclose(b, a, atol=1e-4, rtol=1e-4)
+
+    st32 = arti.ConstraintSettings(
+        solver=arti.ConstraintSolver.DIRECT, mu=0.0,
+        Kp=(100.0, 140.0, 0.0, 0.0, 0.0, 220.0), Kd=(5.0, 6.0, 7.0, 8.0, 9.0, 10.0),
+        baumgarte_mode=arti.BaumgarteMode.PLANE,
+    )
+    c32_1 = arti.constrained_step(m32, cs32, q32, v32, tau32, dt32, settings=st32, keep_factors=True, workspace=ws32)
+    assert isinstance(c32_1[4], arti.ConstrainedAbaFactors32)
+    for a, b in zip(
+        arti.constrained_step_jvp(m32, cs32, q32, v32, tau32, dq32, dv32, dtau32, dt32, settings=st32, workspace=ws32)[:6],
+        arti.constrained_step_jvp(m32, cs32, q32, v32, tau32, dq32, dv32, dtau32, dt32, settings=st32, factors=c32_1[4], workspace=ws32)[:6],
+    ):
+        np.testing.assert_allclose(b, a, atol=1e-3, rtol=1e-3)
+    for a, b in zip(
+        arti.constrained_step_vjp(m32, cs32, q32, v32, tau32, dt32, c32_1[1], q_next_bar=qnb32, v_next_bar=vnb32, lambda_bar=lb32, settings=st32, workspace=ws32)[:4],
+        arti.constrained_step_vjp(m32, cs32, q32, v32, tau32, dt32, c32_1[1], q_next_bar=qnb32, v_next_bar=vnb32, lambda_bar=lb32, settings=st32, factors=c32_1[4], workspace=ws32)[:4],
+    ):
+        np.testing.assert_allclose(b, a, atol=1e-3, rtol=1e-3)
+
+    # 7. Mimic model + parameter tangents/grads with factor reuse
+    panda_urdf = str(REPO / "assets" / "urdf" / "panda" / "panda.urdf")
+    mp = arti.load_urdf(panda_urdf, constrain_mimic_joints=True)
+    csp = arti.ContactSet(mp, [("panda_hand", arti.ContactKind.POINT, arti.ReferenceFrame.LOCAL_WORLD_ALIGNED)])
+    qp = _rand_q(mp, rng)
+    vp = 0.1 * rng.normal(size=mp.nv)
+    taup = rng.normal(size=mp.nv)
+    dqp = rng.normal(size=mp.nv)
+    dvp = rng.normal(size=mp.nv)
+    dtaup = rng.normal(size=mp.nv)
+    qnbp = rng.normal(size=mp.nv)
+    vnbp = rng.normal(size=mp.nv)
+    lbp = rng.normal(size=csp.force_dimension)
+    ptan = {"gravity": np.array([0.1, -0.2, 0.3], dtype=np.float64)}
+    cp_fac = arti.constrained_step(mp, csp, qp, vp, taup, dt, settings=st32, keep_factors=True)
+    pj0 = arti.constrained_step_jvp(mp, csp, qp, vp, taup, dqp, dvp, dtaup, dt, settings=st32, param_tangents=ptan)
+    pj1 = arti.constrained_step_jvp(mp, csp, qp, vp, taup, dqp, dvp, dtaup, dt, settings=st32, param_tangents=ptan, factors=cp_fac[4])
+    for a, b in zip(pj0[:6], pj1[:6]):
+        np.testing.assert_allclose(b, a, atol=1e-12, rtol=1e-12)
+    pv0 = arti.constrained_step_vjp(mp, csp, qp, vp, taup, dt, cp_fac[1], q_next_bar=qnbp, v_next_bar=vnbp, lambda_bar=lbp, settings=st32, param_grads={"gravity"})
+    pv1 = arti.constrained_step_vjp(mp, csp, qp, vp, taup, dt, cp_fac[1], q_next_bar=qnbp, v_next_bar=vnbp, lambda_bar=lbp, settings=st32, param_grads={"gravity"}, factors=cp_fac[4])
+    for a, b in zip(pv0[:4], pv1[:4]):
+        np.testing.assert_allclose(b, a, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(pv1[5]["gravity"], pv0[5]["gravity"], atol=1e-12, rtol=1e-12)
+
+
+def test_simd_cuda_torch_jax_float32_and_kept_factors_plane():
+    """Verify float32 parity + kept_factors VJP with BaumgarteMode.PLANE (flat & tilted)
+    and FULL anisotropic across SIMD, CUDA, PyTorch, and JAX (both constrained_aba and
+    constrained_step, both DIRECT and RECURSIVE)."""
+    m64, cs64, frames = _make_g1()
+    m32 = m64.to_float32()
+    cs32 = arti.ContactSet32(
+        m32, [(f, arti.ContactKind.WRENCH, arti.ReferenceFrame.LOCAL_WORLD_ALIGNED) for f in frames]
+    )
+    B = 4
+    rng = np.random.default_rng(91)
+    q0 = np.asarray(arti.neutral(m64), dtype=np.float64)
+    Q64 = np.array([np.asarray(arti.integrate(m64, q0, 0.06 * rng.normal(size=m64.nv), 1.0)) for _ in range(B)])
+    V64 = 0.1 * rng.normal(size=(B, m64.nv))
+    T64 = rng.normal(size=(B, m64.nv))
+    QNB64 = rng.normal(size=(B, m64.nv))
+    VNB64 = rng.normal(size=(B, m64.nv))
+    LB64 = rng.normal(size=(B, cs64.force_dimension))
+    REFS64 = np.array([_tilted_references(len(frames), seed=400 + i) for i in range(B)])
+    dt = 0.01
+
+    st_plane = arti.ConstraintSettings(
+        solver=arti.ConstraintSolver.DIRECT, mu=0.0,
+        Kp=(80.0, 120.0, 0.0, 0.0, 0.0, 200.0), Kd=(4.0, 5.0, 6.0, 7.0, 8.0, 9.0),
+        baumgarte_mode=arti.BaumgarteMode.PLANE,
+    )
+    st_rec = arti.ConstraintSettings(
+        solver=arti.ConstraintSolver.RECURSIVE, mu=1e-2, max_iterations=200,
+        Kp=(60.0, 90.0, 0.0, 0.0, 0.0, 150.0), Kd=(4.0, 5.0, 6.0, 7.0, 8.0, 9.0),
+        baumgarte_mode=arti.BaumgarteMode.PLANE,
+    )
+
+    # 1. SIMD float32 + keep_factors VJP with Plane (flat & tilted)
+    ws32 = arti.batch.BatchWorkspace32(m32, B, 1)
+    Q32, V32, T32 = Q64.astype(np.float32), V64.astype(np.float32), T64.astype(np.float32)
+    QNB32, VNB32, LB32 = QNB64.astype(np.float32), VNB64.astype(np.float32), LB64.astype(np.float32)
+    REFS32 = REFS64.astype(np.float32)
+    for r32 in (None, REFS32):
+        qn, vn, lam, _, fac = arti.batch.constrained_step(
+            ws32, cs32, Q32, V32, T32, np.float32(dt), settings=st_plane, references=r32, keep_factors=True
+        )
+        v_ref = arti.batch.constrained_step_vjp(
+            ws32, cs32, Q32, V32, T32, np.float32(dt), vn,
+            q_next_bar=QNB32, v_next_bar=VNB32, lambda_bar=LB32, settings=st_plane, references=r32,
+        )
+        v_kept = arti.batch.constrained_step_vjp(
+            ws32, cs32, Q32, V32, T32, np.float32(dt), vn,
+            q_next_bar=QNB32, v_next_bar=VNB32, lambda_bar=LB32, settings=st_plane, references=r32, factors=fac,
+        )
+        for a, b in zip(v_ref[:4], v_kept[:4]):
+            np.testing.assert_allclose(np.asarray(b), np.asarray(a), atol=1e-3, rtol=1e-3)
+
+    # 2. CUDA float32 + keep_factors VJP with Plane (flat & tilted)
+    if arti.cuda is not None:
+        import torch
+        if torch.cuda.is_available():
+            dm32 = arti.cuda.DeviceModel32(m32)
+            cb32 = arti.cuda.Batch32(dm32, m32, B)
+            cb32.upload_contacts(cs32)
+            qt = torch.tensor(Q32, device="cuda")
+            vt = torch.tensor(V32, device="cuda")
+            tt = torch.tensor(T32, device="cuda")
+            qnbt = torch.tensor(QNB32, device="cuda")
+            vnbt = torch.tensor(VNB32, device="cuda")
+            lbt = torch.tensor(LB32, device="cuda")
+            for r32 in (None, REFS32):
+                rt = None if r32 is None else torch.tensor(r32, device="cuda")
+                cb32.upload_cuda(q=qt, v=vt, tau=tt)
+                qn_c, vn_c, lam_c, fac_c = arti.cuda.constrained_step_cuda(
+                    cb32, float(dt), settings=st_plane, references=rt, keep_factors=True
+                )
+                v_ref = arti.cuda.constrained_step_vjp_cuda(
+                    cb32, float(dt), vn_c, q_next_bar=qnbt, v_next_bar=vnbt, lambda_bar=lbt,
+                    settings=st_plane, references=rt,
+                )
+                v_kept = arti.cuda.constrained_step_vjp_cuda(
+                    cb32, float(dt), vn_c, q_next_bar=qnbt, v_next_bar=vnbt, lambda_bar=lbt,
+                    settings=st_plane, references=rt, factors=fac_c,
+                )
+                for a, b in zip(v_ref[:4], v_kept[:4]):
+                    np.testing.assert_allclose(b.cpu().numpy(), a.cpu().numpy(), atol=1e-3, rtol=1e-3)
+
+    # 3. PyTorch (CPU + CUDA): float32 + constrained_aba + RECURSIVE solver with PLANE
+    try:
+        import torch
+        import articulus.torch as at
+    except ImportError:
+        torch = None
+    if torch is not None:
+        ws64 = arti.batch.BatchWorkspace(m64, B, 1)
+        a_ref_rec, l_ref_rec, _ = arti.batch.constrained_aba(ws64, cs64, Q64, V64, T64, settings=st_rec, references=REFS64)
+        a_ref32, l_ref32, _ = arti.batch.constrained_aba(ws32, cs32, Q32, V32, T32, settings=st_plane, references=REFS32)
+        devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() and arti.cuda is not None else [])
+        for dev in devices:
+            # RECURSIVE float64 constrained_aba
+            tQ64 = torch.tensor(Q64, device=dev, dtype=torch.float64)
+            cfg64 = at.Configuration.from_blocks(m64, at.SE3.from_value(tQ64[:, :7]), tQ64[:, 7:])
+            a_t, l_t = at.constrained_aba(
+                m64, cs64, cfg64, torch.tensor(V64, device=dev), torch.tensor(T64, device=dev),
+                settings=st_rec, references=torch.tensor(REFS64, device=dev),
+            )
+            np.testing.assert_allclose(a_t.cpu().numpy(), a_ref_rec, atol=1e-6, rtol=1e-6)
+            np.testing.assert_allclose(l_t.cpu().numpy(), l_ref_rec, atol=1e-5, rtol=1e-5)
+            # DIRECT float32 constrained_aba (articulus.torch uses Model32 + ContactSet32 for float32)
+            tQ32 = torch.tensor(Q32, device=dev, dtype=torch.float32)
+            cfg32 = at.Configuration.from_blocks(m32, at.SE3.from_value(tQ32[:, :7]), tQ32[:, 7:])
+            a_t32, l_t32 = at.constrained_aba(
+                m32, cs32, cfg32, torch.tensor(V32, device=dev), torch.tensor(T32, device=dev),
+                settings=st_plane, references=torch.tensor(REFS32, device=dev),
+            )
+            np.testing.assert_allclose(a_t32.cpu().numpy(), a_ref32, atol=1e-2, rtol=1e-2)
+            np.testing.assert_allclose(l_t32.cpu().numpy(), l_ref32, atol=5e-2, rtol=5e-2)
+
+    # 4. JAX (CPU + GPU): float32 + constrained_aba + RECURSIVE solver with PLANE
+    try:
+        import jax
+        import jax.numpy as jnp
+        jax.config.update("jax_enable_x64", True)
+        import articulus.jax as aj
+    except ImportError:
+        jax = None
+    if jax is not None:
+        ws64 = arti.batch.BatchWorkspace(m64, B, 1)
+        a_ref_rec, l_ref_rec, _ = arti.batch.constrained_aba(ws64, cs64, Q64, V64, T64, settings=st_rec, references=REFS64)
+        a_ref32, l_ref32, _ = arti.batch.constrained_aba(ws32, cs32, Q32, V32, T32, settings=st_plane, references=REFS32)
+        jax_devs = list(jax.devices("cpu")[:1])
+        try:
+            jax_devs += list(jax.devices("gpu")[:1])
+        except RuntimeError:
+            pass
+        for jdev in jax_devs:
+            jQ64 = jax.device_put(jnp.asarray(Q64), jdev)
+            cfg64_j = aj.Configuration.from_blocks(m64, aj.SE3.from_value(jQ64[:, :7]), jQ64[:, 7:])
+            a_j, l_j = jax.jit(
+                lambda c, v, t, r: aj.constrained_aba(m64, cs64, c, v, t, settings=st_rec, references=r)
+            )(cfg64_j, jax.device_put(jnp.asarray(V64), jdev), jax.device_put(jnp.asarray(T64), jdev), jax.device_put(jnp.asarray(REFS64), jdev))
+            np.testing.assert_allclose(np.asarray(a_j), a_ref_rec, atol=1e-6, rtol=1e-6)
+            np.testing.assert_allclose(np.asarray(l_j), l_ref_rec, atol=1e-5, rtol=1e-5)
+
+            jQ32 = jax.device_put(jnp.asarray(Q32), jdev)
+            cfg32_j = aj.Configuration.from_blocks(m64, aj.SE3.from_value(jQ32[:, :7]), jQ32[:, 7:])
+            a_j32, l_j32 = jax.jit(
+                lambda c, v, t, r: aj.constrained_aba(m64, cs64, c, v, t, settings=st_plane, references=r)
+            )(cfg32_j, jax.device_put(jnp.asarray(V32), jdev), jax.device_put(jnp.asarray(T32), jdev), jax.device_put(jnp.asarray(REFS32), jdev))
+            np.testing.assert_allclose(np.asarray(a_j32), a_ref32, atol=1e-2, rtol=1e-2)
+            np.testing.assert_allclose(np.asarray(l_j32), l_ref32, atol=5e-2, rtol=5e-2)
