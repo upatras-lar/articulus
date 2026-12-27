@@ -161,14 +161,21 @@ namespace articulus
      * `max_iterations` refinements; the forces' error is then about `tolerance` over the Delassus matrix's smallest
      * eigenvalue. The `Direct` solver uses `mu` only for a singular Delassus matrix.
      *
-     * `Kp` and `Kd` are Baumgarte gains: the contacts drive the frame-independent contact
-     * accelerations to zero (classical point acceleration @f$R^{\mathsf T}\ddot p = 0@f$ for
-     * `Point` contacts, and spatial acceleration @f$J_c a + \dot J_c v = 0@f$ for `Wrench`
-     * contacts, with @f$+K_d J_c v + K_p e@f$ where @f$e@f$ is the placement error of each
-     * contact frame against its reference when references are given). Note that for a `Local`
-     * `Point` contact this is the frame-independent classical acceleration (identical across
-     * `Local`, `LocalWorldAligned`, and `World`), which differs from
-     * @f$\frac{d}{dt}(J_{c,\mathrm{local}} v)@f$ by @f$-\omega\times v@f$.
+     * `Kp` and `Kd` are diagonal Baumgarte gains (`BaumgarteGain<T>`, constructible from a scalar
+     * broadcast to all 6 axes or per-axis `{rx, ry, rz, x, y, z}`): the contacts drive the
+     * frame-independent contact accelerations to zero (classical point acceleration
+     * @f$R^{\mathsf T}\ddot p = 0@f$ for `Point` contacts, and spatial acceleration
+     * @f$J_c a + \dot J_c v = 0@f$ for `Wrench` contacts) plus velocity damping
+     * @f$K_d J_c v@f$ and position stabilization governed by `baumgarte_mode`: `BaumgarteMode::Full`
+     * stabilizes against `references` on all active axes (`SE(3)` logarithm for isotropic `Wrench`
+     * gains, decoupled `SO(3) x R^3` per-axis in the contact's coordinates for anisotropic 6-vector
+     * gains, and 3D position error for `Point` contacts), while `BaumgarteMode::Plane` stabilizes
+     * normal height (@f$K_{p,5}@f$) and, for `Wrench` contacts, surface-normal alignment of local
+     * @f$+z@f$ (@f$K_{p,0}, K_{p,1}@f$) against the reference plane's @f$+z@f$ normal (defaulting to
+     * horizontal ground @f$z = 0@f$ when `references` is null), leaving tangent translation and
+     * yaw/spin free. Note that for a `Local` `Point` contact this is the frame-independent
+     * classical acceleration (identical across `Local`, `LocalWorldAligned`, and `World`), which
+     * differs from @f$\frac{d}{dt}(J_{c,\mathrm{local}} v)@f$ by @f$-\omega\times v@f$.
      *
      * With `warm_start` the `Recursive` solver starts from the forces already in its output (`lambda` of
      * `constrained_aba`, `impulse` of `impulse_dynamics`), in the contacts' coordinates, instead of zero: passing

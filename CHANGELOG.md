@@ -3,6 +3,27 @@
 All notable changes to Articulus are recorded here. Versions follow [Semantic Versioning](https://semver.org);
 until 1.0 a minor version may change the API.
 
+## Unreleased
+
+### Contacts and constrained dynamics
+
+- Per-axis 6-vector Baumgarte gains (`BaumgarteGain<T>` in C++, scalar float or 6-element sequence `(rx, ry, rz, x, y, z)`
+  in Python) on `ConstraintSettings.Kp` and `ConstraintSettings.Kd`, using decoupled `SO(3) x R^3` per-axis stabilization
+  in contact coordinates for anisotropic `Wrench` gains.
+- Plane Baumgarte stabilization mode (`BaumgarteMode::Plane` / `BaumgarteMode.PLANE`) on `ConstraintSettings.baumgarte_mode`:
+  stabilizes surface-normal height (`Kp[5]`) and, for `Wrench` contacts, local `+z` alignment with the reference plane's `+z`
+  normal (`Kp[0]`, `Kp[1]`), defaulting to horizontal ground $z = 0$ when `references` is omitted, while leaving tangent
+  translation and yaw/spin free (velocity-damped by `Kd` only). Supported with analytical JVP, VJP, and dense derivatives
+  across scalar CPU, SIMD, CUDA, Python, PyTorch, and JAX XLA FFI.
+
+### Derivatives
+
+- Scalar forward-factor reuse for both JVP and VJP: added `ConstrainedAbaFactors<T>` (`ConstraintSolver::Direct`),
+  `aba_jvp_from_factors`, and `*_keep_factors` / `*_jvp_from_factors` / `*_vjp_from_factors` for `step`,
+  `constrained_aba`, `constrained_step`, and `impulse_dynamics` in `articulus/algorithm/kept_factors.hpp`; exposed
+  `AbaFactors` / `AbaFactors32`, `ConstrainedAbaFactors` / `ConstrainedAbaFactors32`, and `keep_factors=True` / `factors=`
+  on scalar Python `step`, `constrained_step`, and `impulse_dynamics` (both JVP and VJP).
+
 ## 0.1.0 (2026-12-23)
 
 The first public release: a rigid-body dynamics and kinematics library whose algorithms are written once, in a

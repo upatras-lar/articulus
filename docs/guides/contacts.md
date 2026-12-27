@@ -166,6 +166,12 @@ $\boldsymbol{\gamma}$ is zero, or the Baumgarte term below. $\boldsymbol{\lambda
     settings = arti.ConstraintSettings(solver=S.DIRECT, Kp=100.0, Kd=20.0)   # None keeps a default
     a, lam, _ = arti.constrained_aba(model, contacts, q, v, tau, settings=settings, references=refs)
 
+    # Plane mode (z = 0 by default, or tilted planes via references=), with per-axis gains:
+    plane = arti.ConstraintSettings(
+        Kp=(100.0, 100.0, 0.0, 0.0, 0.0, 100.0), Kd=20.0, baumgarte_mode=arti.BaumgarteMode.PLANE
+    )
+    a, lam, _ = arti.constrained_aba(model, contacts, q, v, tau, settings=plane)
+
     a, lam, _ = arti.constrained_aba(model, contacts, q, v, tau, lambda_guess=lam)   # warm start
     v_plus, impulse, _ = arti.impulse_dynamics(model, contacts, q, v, restitution=0.2)
     G = arti.delassus(model, contacts, q, damping=1e-6)                     # (force_dimension, force_dimension)
@@ -183,6 +189,11 @@ $\boldsymbol{\gamma}$ is zero, or the Baumgarte term below. $\boldsymbol{\lambda
     settings.Kp = 100.0;
     settings.Kd = 20.0;
     articulus::constrained_aba(model, workspace, contacts, q, v, tau, settings, a, lambda, references);
+
+    // Per-axis gains {rx, ry, rz, x, y, z} and plane stabilization (z = 0 when references == nullptr):
+    settings.Kp = { 100.0, 100.0, 0.0, 0.0, 0.0, 100.0 };
+    settings.baumgarte_mode = articulus::BaumgarteMode::Plane;
+    articulus::constrained_aba(model, workspace, contacts, q, v, tau, settings, a, lambda);
 
     settings.warm_start = true; // start from the forces already in lambda
     articulus::constrained_aba(model, workspace, contacts, q, v, tau, settings, a, lambda);
@@ -208,11 +219,14 @@ $\boldsymbol{\gamma}$ is zero, or the Baumgarte term below. $\boldsymbol{\lambda
 | `mu_stall` | `0.5` | residual-reduction ratio above which an iteration counts as stalled |
 | `tolerance` | `1e-10` / `1e-5` | convergence threshold on the residual |
 | `max_iterations` | 50 | the most refinements |
-| `Kp`, `Kd` | 0 | scalar Baumgarte gains: $\boldsymbol{r} + K_d \boldsymbol{J}_c \boldsymbol{v} + K_p \boldsymbol{e} = \boldsymbol{0}$, pulling the contacts to `references` |
+| `Kp`, `Kd` | 0 | Baumgarte gains (`BaumgarteGain<T>` in C++, scalar float or 6-element sequence `(rx, ry, rz, x, y, z)` in Python): $\boldsymbol{r} + \boldsymbol{K}_d \boldsymbol{J}_c \boldsymbol{v} + \boldsymbol{\gamma}_{\mathrm{pos}} = \boldsymbol{0}$. For 3D `POINT` contacts, only the linear entries `(x, y, z)` act (only `z` in `PLANE` mode) |
+| `baumgarte_mode` | `Full` / `FULL` | How `Kp` measures placement error: `Full` (`FULL`) stabilizes all active axes against `references` ($\mathrm{SE}(3)$ log for isotropic `WRENCH` gains, decoupled $\mathrm{SO}(3)\times\mathbb{R}^3$ per-axis in contact coordinates for anisotropic 6-vector gains, 3D position for `POINT`); `Plane` (`PLANE`) stabilizes normal height (`Kp[5]`) and, for `WRENCH` contacts, local-$+z$ alignment with the surface normal (`Kp[0]`, `Kp[1]`), leaving tangent translation and yaw/spin free (damped by `Kd` only) |
 | `warm_start` | off (C++) | start from the forces in `lambda`; Python passes `lambda_guess=` instead |
 
 - **`references`:** 7 values per contact, a unit quaternion `(w, x, y, z)` and a position, like a
-  free-flyer configuration. They are constants for the derivatives.
+  free-flyer configuration. Required for `Kp` in `Full` mode; optional in `Plane` mode, where omitting
+  `references` stabilizes against horizontal ground $z = 0$ (world $+z$ normal) and passing `references`
+  defines each contact's plane origin $\boldsymbol{p}_{\mathrm{ref}}$ and unit normal $\boldsymbol{R}_{\mathrm{ref}}\boldsymbol{e}_z$ (tilted planes). They are constants for the derivatives.
 - **The result** has the refinements taken and the final residual. A residual above the tolerance means the
   solve did not converge, and the derivatives are those of the last iterate.
 - **Python's `ConstraintSettings`** is one class for both precisions: `None` takes the precision's default.

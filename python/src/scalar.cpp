@@ -2947,9 +2947,10 @@ namespace articulus_py
                 "the ConstraintResult. lambda (force_dimension,) is in the contacts' coordinates; "
                 "redundant contacts give the forces of least norm in the contacts' frames. "
                 "references (7 per contact: unit quaternion w, x, y, z, then position, as a "
-                "free-flyer "
-                "configuration) are the placements of the "
-                "Kp term. lambda_guess (force_dimension,) warm-starts the recursive solver, for "
+                "free-flyer configuration) are the reference placements of the Kp term (required "
+                "in BaumgarteMode.FULL; optional in BaumgarteMode.PLANE, where None stabilizes "
+                "against z=0 and a given reference defines a tilted plane). lambda_guess "
+                "(force_dimension,) warm-starts the recursive solver, for "
                 "example with the previous step's lambda; with redundant contacts the forces are "
                 "then those nearest the guess instead of those of least norm.");
             m.def(

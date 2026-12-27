@@ -1401,7 +1401,9 @@ def constrained_aba(model: Any, contacts: Any, q: Any, v: Any, tau: Any, *, sett
     with M a + h - Jc^T lambda = tau and contact_acceleration(a) (plus the Baumgarte terms of
     `settings`, an `articulus.ConstraintSettings`) zero. `references` ((batch, 7 * contacts): per
     contact a unit quaternion w, x, y, z and a position, as a free-flyer configuration) are the
-    placements of the Kp term, constants for the derivatives. Differentiable in (q, v, tau),
+    reference placements of the Kp term (required in `BaumgarteMode.FULL`; optional in
+    `BaumgarteMode.PLANE`, where `None` stabilizes against `z = 0` and a given reference defines a
+    tilted plane), constants for the derivatives. Differentiable in (q, v, tau),
     external_forces, and optional model parameters (see `aba`), forward and reverse mode."""
     tangent_group = _resolve_tangent_group(tangent_group)
     if (mass is not None or com is not None or inertia_com is not None

@@ -25,8 +25,15 @@ batch's attached set) versions take the same arguments, robot-major, as the othe
 
 \code{ConstraintSettings} (\code{model/contacts.hpp}) selects the solver (\code{Recursive} or \code{Direct}), the
 proximal parameter $\mu$ and its adaptation (\code{mu\_min}, \code{mu\_decrease}, \code{mu\_stall}), the tolerance and
-the refinement limit, and the Baumgarte gains \code{Kp}, \code{Kd}. The optional references are seven values per
-contact (a unit quaternion $\boldsymbol{w},\boldsymbol{x},\boldsymbol{y},\boldsymbol{z}$ and a position); without them \code{Kp} is unused. Every call returns a
+the refinement limit, the diagonal Baumgarte gains \code{Kp}, \code{Kd} (\code{BaumgarteGain<T>}, constructible from a
+scalar or six per-axis values $\{r_x,r_y,r_z,x,y,z\}$), and \code{baumgarte\_mode} (\code{BaumgarteMode::Full} or
+\code{BaumgarteMode::Plane}). The optional references are seven values per contact (a unit quaternion
+$\boldsymbol{w},\boldsymbol{x},\boldsymbol{y},\boldsymbol{z}$ and a position): in \code{Full} mode \code{Kp} is
+unused without them (using $\mathrm{SE}(3)$ logarithm for isotropic wrench gains and decoupled
+$\mathrm{SO}(3)\times\mathbb{R}^3$ error via \code{constraint\_decoupled\_error} for anisotropic 6-vector gains),
+whereas in \code{Plane} mode omitting references stabilizes against horizontal ground $z=0$ and passing references
+stabilizes against tilted planes via \code{constraint\_plane\_normal\_and\_height} and
+\code{constraint\_plane\_position\_term}. Every call returns a
 \code{ConstraintResult} (\code{iterations}, \code{residual}, \code{converged}, and \code{compatible}; the worst over a SIMD batch, with each pack's in the
 workspace), and CUDA keeps each robot's in the batch (\code{download\_constraint\_status}). Under runtime validation, proven incompatibility on redundant contacts ($\boldsymbol{b}\notin\operatorname{range}(\boldsymbol{J}_c)$) throws \code{std::runtime\_error} on scalar and NaN-poisons the affected robot on SIMD. The derivatives assume a
 converged solve.
@@ -135,9 +142,10 @@ Math (Section~\ref{math:sec:constrained-derivatives}) & Code\\
 \midrule
 $\delta \boldsymbol{r}_1$ at fixed $(\boldsymbol{a},\boldsymbol{\lambda})$ & \code{rnea} then \code{rnea\_jvp\_tangent} with \code{contact\_forces} $=\boldsymbol{\lambda}$ and
   \code{da\_input} null (\code{constrained\_aba\_tangent\_rhs})\\
-$\delta \boldsymbol{r}_2$, eq.~\eqref{math:eq:constraint-baumgarte-tangent}, \eqref{math:eq:constraint-error-tangent} &
+$\delta \boldsymbol{r}_2$, eq.~\eqref{math:eq:constraint-baumgarte-tangent}--\eqref{math:eq:constraint-plane-tangent} &
   \code{constraint\_residual\_jvp}: gravity-free forward passes, \code{contact\_acceleration\_tangent},
-  \code{add\_baumgarte\_jvp} (\code{constraint\_placement\_error\_tangent} for $\delta \boldsymbol{e}$)\\
+  \code{add\_baumgarte\_jvp} (\code{constraint\_placement\_error\_tangent},
+  \code{constraint\_decoupled\_error\_tangent}, and \code{constraint\_plane\_position\_term\_tangent} for $\delta \boldsymbol{e}$)\\
 the $\boldsymbol{K}$-solve, eq.~\eqref{math:eq:constraint-k-proximal}, \eqref{math:eq:constraint-k-direct} &
   \code{constrained\_solve} (offsets $\boldsymbol{o}=-\boldsymbol{Q}^{-1}\boldsymbol{\mathcal{B}}_2$ from \code{constraint\_solve\_offsets}); the direct path's
   \code{ConstraintDenseSolve::solve}\\
@@ -222,11 +230,13 @@ on every backend.
 \subsection{Verification}
 
 The tests (\code{constrained\_dynamics\_tests} in \code{tests/core}, \code{tests/simd}, \code{tests/cuda} and
-\code{tests/pinocchio}; \code{python/tests/test\_constrained\_dynamics.py}, \code{python/tests/test\_torch\_constrained.py}, and \code{python/tests/test\_jax\_contacts.py}) check:
+\code{tests/pinocchio}; \code{python/tests/test\_constrained\_dynamics.py},
+\code{python/tests/test\_baumgarte\_modes.py}, \code{python/tests/test\_torch\_constrained.py}, and
+\code{python/tests/test\_jax\_contacts.py}) check:
 \begin{itemize}
 \item the residuals of Section~\ref{sec:impl-contacts} at the solution;
 \item both solvers against each other, including redundant contacts and their least-norm forces;
-\item the Baumgarte target, the impulses and the Delassus matrix;
+\item the Baumgarte target (scalar and per-axis 6-vector gains, \code{Full} and \code{Plane} modes with horizontal and tilted planes), scalar and batched kept-factor JVP/VJP parity, the impulses and the Delassus matrix;
 \item every JVP against central differences, every VJP as the adjoint of its JVP, and the dense derivatives column by
   column against the JVPs;
 \item SIMD and CUDA against the scalar functions robot by robot, float and double, both layouts, odd batches, mimic

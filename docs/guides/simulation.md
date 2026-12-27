@@ -85,8 +85,13 @@ $$
 
 ## Derivatives
 
-- **The VJPs take the step's own `v_next`** and recompute the dynamics. A missing `q_next_bar`,
-  `v_next_bar` or `lambda_bar` is zero.
+- **The VJPs take the step's own `v_next`** and recompute the dynamics unless you reuse saved forward
+  factors: pass `keep_factors=True` to `step` / `constrained_step` and pass the returned `AbaFactors` or
+  `ConstrainedAbaFactors` handle via `factors=` to skip recomputing the forward factorization (supports
+  **both JVP and VJP** on scalar `articulus` and C++ `articulus/algorithm/kept_factors.hpp`, and **VJP**
+  on `articulus.batch`, `articulus.cuda`, and `algorithm/{simd,cuda}/kept_factors.hpp`; scalar
+  `ConstrainedAbaFactors` requires `ConstraintSolver::Direct`). A missing `q_next_bar`, `v_next_bar` or
+  `lambda_bar` is zero.
 - **Given contact forces:** their tangents and cotangents go through `ContactForces::tangents` and
   `::cotangents` (C++), or `contact_force_tangents=` and the extra VJP output (Python), as for `aba`.
 - **Body wrenches:** their tangents are a JVP argument (`external_force_tangents`). Their cotangent is
