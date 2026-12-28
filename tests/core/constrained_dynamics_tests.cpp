@@ -2008,7 +2008,9 @@ namespace articulus_test::scalar_constrained
                 { "wrench", ContactSet<double>(model, { { f0, ContactKind::Wrench, rf } }) },
                 { "point", ContactSet<double>(model, { { f1, ContactKind::Point, rf } }) },
             };
-            for (const auto& [sname, set] : sets) {
+            for (const auto& entry : sets) {
+                const std::string& sname = entry.first;
+                const ContactSet<double>& set = entry.second;
                 const std::size_t m = static_cast<std::size_t>(set.force_dimension());
                 const Vector lam_bar = make_vec(m, 518, 1.0);
 
