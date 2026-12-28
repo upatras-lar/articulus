@@ -111,7 +111,7 @@ namespace articulus_test::scalar_constrained
             f.model, ws, f.set, f.q.data(), f.v.data(), a.data(), r.data());
         const Vector velocity = jacobian_times(contact_jacobian(f, ws, f.q), f.v, f.m);
         for (std::size_t i = 0; i < f.m; ++i) {
-            r[i] += settings.Kd * velocity[i];
+            r[i] += settings.Kd[0] * velocity[i];
         }
         expect_vectors_near(r, Vector(f.m, 0.0), tight, "the contacts do not accelerate");
     }
@@ -224,7 +224,7 @@ namespace articulus_test::scalar_constrained
             f.model, ws, f.set, f.q.data(), f.v.data(), a.data(), r.data());
         const Vector velocity = jacobian_times(contact_jacobian(f, ws, f.q), f.v, f.m);
         for (std::size_t i = 0; i < f.m; ++i) {
-            r[i] += settings.Kd * velocity[i] + settings.Kp * error[i];
+            r[i] += settings.Kd[0] * velocity[i] + settings.Kp[0] * error[i];
         }
         expect_vectors_near(
             r, Vector(f.m, 0.0), tight, "Baumgarte's terms vanish with the accelerations");
@@ -1908,6 +1908,374 @@ namespace articulus_test::scalar_constrained
         expect_near(lhs, rhs, 1e-10, "T05 Baumgarte turn VJP/JVP pairing");
     }
 
+    // 6-vector per-axis Kp/Kd and BaumgarteMode::Plane (flat & tilted) across all 3 reference
+    // frames, both Wrench and Point contacts, and both Direct and Recursive solvers:
+    //   - tangent translation and large-yaw invariance in Plane mode (flat and tilted)
+    //   - JVP vs central finite differences
+    //   - VJP adjoint pairing
+    //   - dense derivatives vs JVP
+    void test_baumgarte_modes_and_vector_gains()
+    {
+        Model<double> model = models::floating_hinge<double>();
+        const int f0 = model.add_frame("foot_wrench", 1,
+            articulus::SE3<double> { articulus::SO3<double>::identity(), { 0.05, -0.04, -0.12 } });
+        const int f1 = model.add_frame("foot_point", model.num_bodies() - 1,
+            articulus::SE3<double> { articulus::SO3<double>::identity(), { 0.0, 0.08, -0.06 } });
+        const std::size_t n = static_cast<std::size_t>(model.nv());
+        Workspace<double> ws(model);
+        articulus::JvpWorkspace<double> jvp(model);
+        articulus::VjpWorkspace<double> vjp(model);
+        articulus::DerivativeWorkspace<double> dws(model);
+
+        const auto make_vec = [](std::size_t len, unsigned seed, double scale) {
+            std::mt19937_64 rng(seed);
+            std::uniform_real_distribution<double> dist(-scale, scale);
+            Vector out(len);
+            for (double& x : out) {
+                x = dist(rng);
+            }
+            return out;
+        };
+        const auto make_q = [&](const Model<double>& mdl, unsigned seed) {
+            Vector qn(static_cast<std::size_t>(mdl.nq()));
+            articulus::neutral(mdl, qn.data());
+            const Vector dq_init = make_vec(static_cast<std::size_t>(mdl.nv()), seed, 0.25);
+            Vector q_out(static_cast<std::size_t>(mdl.nq()));
+            articulus::integrate(mdl, qn.data(), dq_init.data(), 1.0, q_out.data());
+            return q_out;
+        };
+        const auto quat_aa = [](articulus::Vec3<double> axis, double angle) {
+            const double norm = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+            const double c = std::cos(0.5 * angle), s = std::sin(0.5 * angle) / norm;
+            return articulus::Quaternion<double> { c, axis.x * s, axis.y * s, axis.z * s };
+        };
+
+        const Vector q0 = make_q(model, 511);
+        const Vector v = make_vec(n, 512, 0.25);
+        const Vector tau = make_vec(n, 513, 1.0);
+        const Vector dq = make_vec(n, 514, 0.5);
+        const Vector dv = make_vec(n, 515, 0.5);
+        const Vector dtau = make_vec(n, 516, 0.5);
+        const Vector a_bar = make_vec(n, 517, 1.0);
+
+        // Tilted plane reference poses (unit quaternions + offsets) for 2 contacts.
+        const articulus::Quaternion<double> q_tilt0 = quat_aa({ 0.3, 0.9, -0.2 }, 0.37);
+        const articulus::Quaternion<double> q_tilt1 = quat_aa({ -0.6, 0.4, 0.1 }, 0.28);
+        const double refs[14] = {
+            q_tilt0.w, q_tilt0.x, q_tilt0.y, q_tilt0.z, 0.12, -0.08, 0.05,
+            q_tilt1.w, q_tilt1.x, q_tilt1.y, q_tilt1.z, -0.15, 0.09, -0.04,
+        };
+
+        struct ModeCase
+        {
+            const char* name;
+            ConstraintSettings<double> settings;
+            const double* ref_ptr;
+        };
+        const auto make_cfg = [](articulus::BaumgarteMode mode,
+                                  articulus::BaumgarteGain<double> kp,
+                                  articulus::BaumgarteGain<double> kd) {
+            ConstraintSettings<double> s = defaults();
+            s.solver = solver_under_test;
+            s.mu = solver_under_test == articulus::ConstraintSolver::Direct ? 0.0 : 1e-2;
+            s.mu_min = solver_under_test == articulus::ConstraintSolver::Direct ? 0.0 : 1e-3;
+            s.max_iterations = 400;
+            s.tolerance = 1e-12;
+            s.Kp = kp;
+            s.Kd = kd;
+            s.baumgarte_mode = mode;
+            return s;
+        };
+        const ModeCase mode_cases[] = {
+            { "full_aniso",
+                make_cfg(articulus::BaumgarteMode::Full, { 40.0, 60.0, 80.0, 100.0, 120.0, 140.0 },
+                    { 4.0, 5.0, 6.0, 7.0, 8.0, 9.0 }),
+                refs },
+            { "plane_flat",
+                make_cfg(articulus::BaumgarteMode::Plane, { 120.0, 180.0, 0.0, 0.0, 0.0, 300.0 },
+                    { 5.0, 6.0, 7.0, 8.0, 9.0, 10.0 }),
+                nullptr },
+            { "plane_tilted",
+                make_cfg(articulus::BaumgarteMode::Plane, { 150.0, 210.0, 0.0, 0.0, 0.0, 260.0 },
+                    { 6.0, 7.0, 8.0, 9.0, 10.0, 11.0 }),
+                refs },
+        };
+
+        for (const ReferenceFrame rf :
+            { ReferenceFrame::Local, ReferenceFrame::LocalWorldAligned, ReferenceFrame::World }) {
+            // Test both 6D Wrench (rank 6) and 3D Point (rank 3) on floating_hinge (nv = 7).
+            const std::vector<std::pair<std::string, ContactSet<double>>> sets {
+                { "wrench", ContactSet<double>(model, { { f0, ContactKind::Wrench, rf } }) },
+                { "point", ContactSet<double>(model, { { f1, ContactKind::Point, rf } }) },
+            };
+            for (const auto& entry : sets) {
+                const std::string& sname = entry.first;
+                const ContactSet<double>& set = entry.second;
+                const std::size_t m = static_cast<std::size_t>(set.force_dimension());
+                const Vector lam_bar = make_vec(m, 518, 1.0);
+
+                for (const auto& mc : mode_cases) {
+                    const std::string tag
+                        = std::string(mc.name) + "_" + sname + "_rf" + std::to_string(int(rf));
+                    Vector a(n), lam(m), da(n), dlam(m);
+                    const auto res = articulus::constrained_aba_jvp(model, ws, jvp, set, q0.data(),
+                        v.data(), tau.data(), dq.data(), dv.data(), dtau.data(), mc.settings,
+                        a.data(), lam.data(), da.data(), dlam.data(), mc.ref_ptr);
+                    expect(res.converged, tag + " converged");
+
+                    // JVP vs central finite differences.
+                    expect_tangent_matches_differences(
+                        model,
+                        [&](const Vector& q, const std::vector<Vector>& in) {
+                            Workspace<double> local(model);
+                            Vector a_(n), l_(m);
+                            articulus::constrained_aba(model, local, set, q.data(), in[0].data(),
+                                in[1].data(), mc.settings, a_.data(), l_.data(), mc.ref_ptr);
+                            return joined(a_, l_);
+                        },
+                        q0, dq, { v, tau }, { dv, dtau }, joined(da, dlam), tag + " JVP vs FD",
+                        1e-6, 2e-5);
+
+                    // VJP adjoint pairing.
+                    Vector q_bar(n), v_bar(n), tau_bar(n);
+                    articulus::constrained_aba_vjp(model, ws, vjp, set, q0.data(), v.data(),
+                        tau.data(), a_bar.data(), lam_bar.data(), mc.settings, a.data(), lam.data(),
+                        q_bar.data(), v_bar.data(), tau_bar.data(), mc.ref_ptr);
+                    const double lhs = dot(q_bar, dq) + dot(v_bar, dv) + dot(tau_bar, dtau);
+                    const double rhs = dot(a_bar, da) + dot(lam_bar, dlam);
+                    expect_near(lhs, rhs, 1e-8 * (1.0 + std::abs(rhs)), tag + " VJP adjoint");
+
+                    // Dense derivatives vs JVP.
+                    Vector da_dq(n * n), da_dv(n * n), da_dtau(n * n), dl_dq(m * n), dl_dv(m * n),
+                        dl_dtau(m * n);
+                    articulus::constrained_aba_derivatives(model, ws, dws, jvp, set, q0.data(),
+                        v.data(), tau.data(), mc.settings, a.data(), lam.data(), da_dq.data(),
+                        da_dv.data(), da_dtau.data(), dl_dq.data(), dl_dv.data(), dl_dtau.data(),
+                        mc.ref_ptr);
+                    Vector dense_a(n, 0.0), dense_l(m, 0.0);
+                    for (std::size_t col = 0; col < n; ++col) {
+                        for (std::size_t row = 0; row < n; ++row) {
+                            dense_a[row] += da_dq[row * n + col] * dq[col]
+                                + da_dv[row * n + col] * dv[col]
+                                + da_dtau[row * n + col] * dtau[col];
+                        }
+                        for (std::size_t row = 0; row < m; ++row) {
+                            dense_l[row] += dl_dq[row * n + col] * dq[col]
+                                + dl_dv[row * n + col] * dv[col]
+                                + dl_dtau[row * n + col] * dtau[col];
+                        }
+                    }
+                    expect_vectors_near(dense_a, da, 1e-8, tag + " dense da");
+                    expect_vectors_near(dense_l, dlam, 1e-8, tag + " dense dlambda");
+                }
+            }
+        }
+
+        // Plane mode exact tangent-translation and large-yaw invariance (both flat and tilted).
+        const ContactSet<double> single_lwa(
+            model, { { f0, ContactKind::Wrench, ReferenceFrame::LocalWorldAligned } });
+        const Vector zero_v(n, 0.0);
+        for (const bool tilted : { false, true }) {
+            ConstraintSettings<double> sp = make_cfg(
+                articulus::BaumgarteMode::Plane, { 200.0, 200.0, 0.0, 0.0, 0.0, 350.0 }, 20.0);
+            const articulus::Mat3<double> R_ref = tilted
+                ? q_tilt0.unit_matrix()
+                : articulus::Mat3<double>::identity();
+            const articulus::Vec3<double> n0 = { R_ref(0, 2), R_ref(1, 2), R_ref(2, 2) };
+            const articulus::Vec3<double> t1 = { R_ref(0, 0), R_ref(1, 0), R_ref(2, 0) };
+            const articulus::Vec3<double> t2 = { R_ref(0, 1), R_ref(1, 1), R_ref(2, 1) };
+            const double ref_single[7] = { q_tilt0.w, q_tilt0.x, q_tilt0.y, q_tilt0.z, 0.12, -0.08,
+                0.05 };
+            const double* rp = tilted ? ref_single : nullptr;
+
+            // Shift reference by tangent translation + 125 deg yaw around n0 -> identical (a, lam)!
+            const articulus::Quaternion<double> q_yaw = quat_aa(n0, 2.18);
+            const articulus::Quaternion<double> q_rot
+                = tilted ? (q_yaw * q_tilt0) : q_yaw;
+            const articulus::Vec3<double> p_base = tilted
+                ? articulus::Vec3<double> { 0.12, -0.08, 0.05 }
+                : articulus::Vec3<double> { 0.0, 0.0, 0.0 };
+            const articulus::Vec3<double> p_shift = p_base + t1 * 0.45 - t2 * 0.31;
+            const double ref_shifted[7] = { q_rot.w, q_rot.x, q_rot.y, q_rot.z, p_shift.x,
+                p_shift.y, p_shift.z };
+
+            Vector a0(n), l0(6), a1(n), l1(6);
+            articulus::constrained_aba(model, ws, single_lwa, q0.data(), zero_v.data(), tau.data(),
+                sp, a0.data(), l0.data(), rp);
+            articulus::constrained_aba(model, ws, single_lwa, q0.data(), zero_v.data(), tau.data(),
+                sp, a1.data(), l1.data(), ref_shifted);
+            expect_vectors_near(a1, a0, 1e-10, tilted ? "plane tilted inv a" : "plane flat inv a");
+            expect_vectors_near(
+                l1, l0, 1e-10, tilted ? "plane tilted inv lam" : "plane flat inv lam");
+        }
+    }
+
+    // Scalar AbaFactors and ConstrainedAbaFactors (keep_factors + jvp_from_factors +
+    // vjp_from_factors) across double/float, regular/floating/mimic/redundant, and Plane/Full.
+    template <class T> void test_scalar_kept_factors_precision(const std::string& suffix)
+    {
+        const T tol = std::is_same_v<T, float> ? T(1e-4) : T(1e-11);
+        const T dt = T(0.01);
+        const auto run_model = [&](const Model<T>& model, const ContactSet<T>& set,
+                                   const std::string& name) {
+            const std::size_t n = static_cast<std::size_t>(model.nv());
+            const std::size_t nq = static_cast<std::size_t>(model.nq());
+            const std::size_t m = static_cast<std::size_t>(set.force_dimension());
+            Workspace<T> ws(model);
+            articulus::JvpWorkspace<T> jvp(model);
+            articulus::VjpWorkspace<T> vjp(model);
+
+            const auto make_vec_d = [](std::size_t len, unsigned seed, double scale) {
+                std::mt19937_64 rng(seed);
+                std::uniform_real_distribution<double> dist(-scale, scale);
+                Vector out(len);
+                for (double& x : out) {
+                    x = dist(rng);
+                }
+                return out;
+            };
+            const auto cast_vec = [](const Vector& src) {
+                std::vector<T> dst(src.size());
+                for (std::size_t i = 0; i < src.size(); ++i) {
+                    dst[i] = static_cast<T>(src[i]);
+                }
+                return dst;
+            };
+            const Model<double> model_d = model.template cast<double>();
+            Vector qn_d(static_cast<std::size_t>(model_d.nq()));
+            articulus::neutral(model_d, qn_d.data());
+            const Vector dq_init_d = make_vec_d(n, 601, 0.2);
+            Vector q_d(static_cast<std::size_t>(model_d.nq()));
+            articulus::integrate(model_d, qn_d.data(), dq_init_d.data(), 1.0, q_d.data());
+            const std::vector<T> q = cast_vec(q_d);
+            const std::vector<T> v = cast_vec(make_vec_d(n, 602, 0.25));
+            const std::vector<T> tau = cast_vec(make_vec_d(n, 603, 1.0));
+            const std::vector<T> dq = cast_vec(make_vec_d(n, 604, 0.5));
+            const std::vector<T> dv = cast_vec(make_vec_d(n, 605, 0.5));
+            const std::vector<T> dtau = cast_vec(make_vec_d(n, 606, 0.5));
+            const std::vector<T> qnb = cast_vec(make_vec_d(n, 607, 1.0));
+            const std::vector<T> vnb = cast_vec(make_vec_d(n, 608, 1.0));
+            const std::vector<T> lb = cast_vec(make_vec_d(m, 609, 1.0));
+
+            const auto close = [&](const std::vector<T>& a, const std::vector<T>& b,
+                                   const std::string& what) {
+                for (std::size_t i = 0; i < a.size(); ++i) {
+                    const T scale = T(1) + std::abs(b[i]);
+                    expect_near(a[i], b[i], tol * scale, name + suffix + " " + what);
+                }
+            };
+
+            // 1. Unconstrained step_keep_factors + step_jvp_from_factors + step_vjp_from_factors
+            std::vector<T> qn0(nq), vn0(n), dqn0(n), dvn0(n), qb0(n), vb0(n), tb0(n);
+            std::vector<T> qn1(nq), vn1(n), dqn1(n), dvn1(n), qb1(n), vb1(n), tb1(n);
+            articulus::step_jvp(model, ws, jvp, q.data(), v.data(), tau.data(), dq.data(),
+                dv.data(), dtau.data(), dt, qn0.data(), vn0.data(), dqn0.data(), dvn0.data());
+            articulus::step_vjp(model, ws, vjp, q.data(), v.data(), tau.data(), dt, vn0.data(),
+                qnb.data(), vnb.data(), qb0.data(), vb0.data(), tb0.data());
+
+            articulus::AbaFactors<T> afac(ws);
+            articulus::step_keep_factors(
+                model, ws, afac, q.data(), v.data(), tau.data(), dt, qn1.data(), vn1.data());
+            close(qn1, qn0, "step qn");
+            close(vn1, vn0, "step vn");
+            articulus::step_jvp_from_factors(model, ws, jvp, afac, q.data(), v.data(), dq.data(),
+                dv.data(), dtau.data(), dt, qn1.data(), vn1.data(), dqn1.data(), dvn1.data());
+            close(dqn1, dqn0, "step dqn");
+            close(dvn1, dvn0, "step dvn");
+            articulus::step_vjp_from_factors(model, ws, vjp, afac, q.data(), v.data(), tau.data(),
+                dt, vn1.data(), qnb.data(), vnb.data(), qb1.data(), vb1.data(), tb1.data());
+            close(qb1, qb0, "step qb");
+            close(vb1, vb0, "step vb");
+            close(tb1, tb0, "step tb");
+
+            // 2. Constrained step keep_factors + jvp_from_factors + vjp_from_factors (Plane mode)
+            ConstraintSettings<T> st { };
+            st.solver = articulus::ConstraintSolver::Direct;
+            st.mu = T(0);
+            st.Kp = { T(120), T(160), T(0), T(0), T(0), T(240) };
+            st.Kd = { T(4), T(5), T(6), T(7), T(8), T(9) };
+            st.baumgarte_mode = articulus::BaumgarteMode::Plane;
+
+            std::vector<T> lam0(m), dlam0(m), lam1(m), dlam1(m);
+            articulus::constrained_step_jvp(model, ws, jvp, set, q.data(), v.data(), tau.data(),
+                dq.data(), dv.data(), dtau.data(), dt, st, qn0.data(), vn0.data(), lam0.data(),
+                dqn0.data(), dvn0.data(), dlam0.data());
+            articulus::constrained_step_vjp(model, ws, vjp, set, q.data(), v.data(), tau.data(), dt,
+                vn0.data(), qnb.data(), vnb.data(), lb.data(), st, lam0.data(), qb0.data(),
+                vb0.data(), tb0.data());
+
+            articulus::ConstrainedAbaFactors<T> cfac(model, set);
+            articulus::constrained_step_keep_factors(model, ws, set, cfac, q.data(), v.data(),
+                tau.data(), dt, st, qn1.data(), vn1.data(), lam1.data());
+            close(qn1, qn0, "cstep qn");
+            close(vn1, vn0, "cstep vn");
+            close(lam1, lam0, "cstep lam");
+            articulus::constrained_step_jvp_from_factors(model, ws, jvp, set, cfac, q.data(),
+                v.data(), dq.data(), dv.data(), dtau.data(), dt, st, qn1.data(), vn1.data(),
+                lam1.data(), dqn1.data(), dvn1.data(), dlam1.data());
+            close(dqn1, dqn0, "cstep dqn");
+            close(dvn1, dvn0, "cstep dvn");
+            close(dlam1, dlam0, "cstep dlam");
+            articulus::constrained_step_vjp_from_factors(model, ws, vjp, set, cfac, q.data(),
+                v.data(), dt, vn1.data(), qnb.data(), vnb.data(), lb.data(), st, lam1.data(),
+                qb1.data(), vb1.data(), tb1.data());
+            close(qb1, qb0, "cstep qb");
+            close(vb1, vb0, "cstep vb");
+            close(tb1, tb0, "cstep tb");
+
+            // 3. Impulse dynamics keep_factors + jvp_from_factors + vjp_from_factors
+            const T rest = T(0.25);
+            std::vector<T> vp0(n), imp0(m), dvp0(n), dimp0(m);
+            std::vector<T> vp1(n), imp1(m), dvp1(n), dimp1(m);
+            articulus::impulse_dynamics_jvp(model, ws, jvp, set, q.data(), v.data(), rest,
+                dq.data(), dv.data(), st, vp0.data(), imp0.data(), dvp0.data(), dimp0.data());
+            articulus::impulse_dynamics_vjp(model, ws, vjp, set, q.data(), v.data(), rest,
+                vnb.data(), lb.data(), st, vp0.data(), imp0.data(), qb0.data(), vb0.data());
+
+            articulus::ConstrainedAbaFactors<T> ifac(model, set);
+            articulus::impulse_dynamics_keep_factors(
+                model, ws, set, ifac, q.data(), v.data(), rest, st, vp1.data(), imp1.data());
+            close(vp1, vp0, "imp vp");
+            close(imp1, imp0, "imp imp");
+            articulus::impulse_dynamics_jvp_from_factors(model, ws, jvp, set, ifac, q.data(),
+                v.data(), rest, dq.data(), dv.data(), st, vp1.data(), imp1.data(), dvp1.data(),
+                dimp1.data());
+            close(dvp1, dvp0, "imp dvp");
+            close(dimp1, dimp0, "imp dimp");
+            articulus::impulse_dynamics_vjp_from_factors(model, ws, vjp, set, ifac, q.data(),
+                v.data(), rest, vnb.data(), lb.data(), st, vp1.data(), imp1.data(), qb1.data(),
+                vb1.data());
+            close(qb1, qb0, "imp qb");
+            close(vb1, vb0, "imp vb");
+        };
+
+        // Floating base: 6D Wrench (6 <= 7 DoF), 2x 3D Points (6 <= 7 DoF), and redundant duplicate Wrench
+        {
+            Model<T> fl = models::floating_hinge<double>().template cast<T>();
+            const int f0 = fl.add_frame("f0", 1,
+                articulus::SE3<T> { articulus::SO3<T>::identity(), { T(0.05), T(0), T(-0.1) } });
+            const int f1 = fl.add_frame("f1", fl.num_bodies() - 1,
+                articulus::SE3<T> { articulus::SO3<T>::identity(), { T(0), T(0.06), T(-0.04) } });
+            run_model(fl, ContactSet<T>(fl, { { f0, ContactKind::Wrench, ReferenceFrame::LocalWorldAligned } }), "floating_wrench");
+            run_model(fl, ContactSet<T>(fl, { { f1, ContactKind::Point, ReferenceFrame::Local } }), "floating_point");
+            // Redundant duplicate contact (pseudo-inverse path, compatible since identical frame & ref)
+            run_model(fl, ContactSet<T>(fl, { { f0, ContactKind::Wrench, ReferenceFrame::LocalWorldAligned }, { f0, ContactKind::Wrench, ReferenceFrame::LocalWorldAligned } }), "redundant");
+        }
+        // Mimic floating model
+        {
+            Model<T> mm = simd_mimic::make_model<double>(true).template cast<T>();
+            const int f0 = mm.add_frame("mf", mm.num_bodies() - 1,
+                articulus::SE3<T> { articulus::SO3<T>::identity(), { T(0.02), T(-0.03), T(0.04) } });
+            run_model(mm, ContactSet<T>(mm, { { f0, ContactKind::Point, ReferenceFrame::LocalWorldAligned } }), "mimic_floating");
+        }
+    }
+
+    void test_scalar_kept_factors()
+    {
+        test_scalar_kept_factors_precision<double>("<double>");
+        test_scalar_kept_factors_precision<float>("<float>");
+    }
+
     TestCases cases()
     {
         TestCases cases {
@@ -1929,6 +2297,7 @@ namespace articulus_test::scalar_constrained
             { "multiple_distinct_points_one_body",
                 [] { test_multiple_distinct_points_on_one_body(); } },
             { "nearly_redundant_contacts", [] { test_nearly_redundant_contacts(); } },
+            { "baumgarte_modes_and_vector_gains", [] { test_baumgarte_modes_and_vector_gains(); } },
         };
         // Every case again with the direct solver.
         const std::size_t count = cases.size();
@@ -1963,6 +2332,7 @@ namespace articulus_test::scalar_constrained
             { "gravity_and_penalty_scalar", [] { test_gravity_and_penalty_scalar(); } });
         cases.push_back(
             { "nonidentity_baumgarte_turn", [] { test_nonidentity_baumgarte_turn(); } });
+        cases.push_back({ "scalar_kept_factors", [] { test_scalar_kept_factors(); } });
         return cases;
     }
 

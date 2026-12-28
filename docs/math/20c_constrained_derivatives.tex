@@ -77,34 +77,45 @@ At fixed $(\boldsymbol{a},\boldsymbol{\lambda})$:
   Baumgarte term below.
 \end{itemize}
 
-\paragraph{The Baumgarte term.} Write $\boldsymbol{\gamma}_c=\boldsymbol{Q}_c\boldsymbol{g}_c$ with $\boldsymbol{g}_c=\boldsymbol{K}_d\boldsymbol{P}_c\boldsymbol{\mathcal{V}}_f+\boldsymbol{K}_p\boldsymbol{e}_c\in\mathbb{R}^{d_c}$ in the frame
-(equation~\eqref{eq:constraint-baumgarte}). Let $t_f$ be the frame's pose tangent
-(equation~\eqref{eq:pose-tangent}), $\boldsymbol{\omega}_t$ its angular part and $\boldsymbol{v}_t$ its linear part. Then
+\paragraph{The Baumgarte term.} Let $\boldsymbol{t}_f = (\boldsymbol{\omega}_t,\boldsymbol{v}_t)$ be frame $f$'s pose tangent (equation~\eqref{eq:pose-tangent}), and define the frame-local coordinate-turn operator $\boldsymbol{\theta}_c^{\mathrm{loc}}(\boldsymbol{m}) := \boldsymbol{Q}_c^{-1}(\delta\boldsymbol{Q}_c)\boldsymbol{m}$:
 \begin{equation}
-  \delta\boldsymbol{\gamma}_c=\boldsymbol{Q}_c\bigl(\boldsymbol{K}_d\boldsymbol{P}_c\,\delta \boldsymbol{\mathcal{V}}_f+\boldsymbol{K}_p\,\delta \boldsymbol{e}_c+\boldsymbol{\theta}_c^{\mathrm{loc}}\bigr),\quad
-  \boldsymbol{\theta}_c^{\mathrm{loc}}=\begin{cases}
+  \boldsymbol{\theta}_c^{\mathrm{loc}}(\boldsymbol{m}) = \begin{cases}
     \boldsymbol{0} & \text{Local},\\
-    \boldsymbol{\omega}_t\times\boldsymbol{g}_c & \text{3D point LWA or World},\\
-    (\boldsymbol{\omega}_t\times\boldsymbol{g}_{c,\omega},\;\boldsymbol{\omega}_t\times\boldsymbol{g}_{c,\nu}) & \text{6D wrench LWA},\\
-    t_f\times\boldsymbol{g}_c & \text{6D wrench World},
+    \boldsymbol{\omega}_t\times\boldsymbol{m} & \text{3D point LWA or World},\\
+    (\boldsymbol{\omega}_t\times\boldsymbol{m}_\omega,\;\boldsymbol{\omega}_t\times\boldsymbol{m}_\nu) & \text{6D wrench LWA},\\
+    \boldsymbol{t}_f\times\boldsymbol{m} & \text{6D wrench World},
   \end{cases}
   \label{eq:constraint-baumgarte-tangent}
 \end{equation}
-where the outer $\boldsymbol{Q}_c$ multiplies both the local differential and the coordinate-turn term $\boldsymbol{\theta}_c^{\mathrm{loc}} := \boldsymbol{Q}_c^{-1}(\delta\boldsymbol{Q}_c)\boldsymbol{g}_c$: $\delta(\boldsymbol{R}\transpose \boldsymbol{x})=\boldsymbol{R}\transpose(\delta \boldsymbol{x}+\boldsymbol{\omega}_t\times \boldsymbol{x})$ for points/LWA and $\delta(\Ad{{}^W\boldsymbol{T}_f}\boldsymbol{x})=\Ad{{}^W\boldsymbol{T}_f}(\delta \boldsymbol{x}+t_f\times \boldsymbol{x})$ for 6D World wrenches. (In reverse mode, general matrix gains transpose to $\boldsymbol{K}_d\transpose$ and $\boldsymbol{K}_p\transpose$.) The references are
-constants, so the placement error moves only with the frame:
-\begin{equation}
-  \delta \boldsymbol{e}_c=\boldsymbol{v}_t-\boldsymbol{\omega}_t\times \boldsymbol{e}_c\quad\text{(point)},\qquad
-  \delta \boldsymbol{e}_c=\boldsymbol{J}_r^{-1}(\boldsymbol{e}_c)\,t_f\quad\text{(wrench)} .
-  \label{eq:constraint-error-tangent}
-\end{equation}
+using $\delta(\boldsymbol{R}\transpose \boldsymbol{x})=\boldsymbol{R}\transpose(\delta \boldsymbol{x}+\boldsymbol{\omega}_t\times \boldsymbol{x})$ for points/LWA and $\delta(\Ad{{}^W\boldsymbol{T}_f}\boldsymbol{x})=\Ad{{}^W\boldsymbol{T}_f}(\delta \boldsymbol{x}+\boldsymbol{t}_f\times \boldsymbol{x})$ for 6D World wrenches. Differentiating $\boldsymbol{\gamma}_c = \boldsymbol{\gamma}_{c,\mathrm{vel}} + \boldsymbol{\gamma}_{c,\mathrm{pos}}$ (equations~\eqref{eq:constraint-baumgarte}--\eqref{eq:constraint-baumgarte-plane}) with constant references gives:
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+\item \textbf{Velocity damping:} $\delta\boldsymbol{\gamma}_{c,\mathrm{vel}} = \boldsymbol{K}_d\,\boldsymbol{Q}_c\bigl(\boldsymbol{P}_c\,\delta\boldsymbol{\mathcal{V}}_f + \boldsymbol{\theta}_c^{\mathrm{loc}}(\boldsymbol{P}_c\boldsymbol{\mathcal{V}}_f)\bigr)$.
+\item \textbf{Full mode, isotropic} ($\boldsymbol{K}_p = k_p\boldsymbol{I}$): $\delta\boldsymbol{\gamma}_{c,\mathrm{pos}} = \boldsymbol{Q}_c\bigl(k_p\,\delta\boldsymbol{e}_c + \boldsymbol{\theta}_c^{\mathrm{loc}}(k_p\boldsymbol{e}_c)\bigr)$, with
+  \begin{equation}
+    \delta \boldsymbol{e}_c=\boldsymbol{v}_t-\boldsymbol{\omega}_t\times \boldsymbol{e}_c\quad\text{(point)},\qquad
+    \delta \boldsymbol{e}_c=\boldsymbol{J}_r^{-1}(\boldsymbol{e}_c)\,\boldsymbol{t}_f\quad\text{(wrench)}.
+    \label{eq:constraint-error-tangent}
+  \end{equation}
+\item \textbf{Full mode, anisotropic:} $\delta\boldsymbol{\gamma}_{c,\mathrm{pos}} = \boldsymbol{K}_p\,\boldsymbol{Q}_c\bigl(\delta\boldsymbol{e}_c^{\mathrm{dec}} + \boldsymbol{\theta}_c^{\mathrm{loc}}(\boldsymbol{e}_c^{\mathrm{dec}})\bigr)$, with $\delta\boldsymbol{e}_{\mathrm{lin}} = \boldsymbol{v}_t - \boldsymbol{\omega}_t\times\boldsymbol{e}_{\mathrm{lin}}$ and (for wrench contacts) $\delta\boldsymbol{e}_{\mathrm{ang}} = \boldsymbol{J}_{r,\mathrm{SO}(3)}^{-1}(\boldsymbol{e}_{\mathrm{ang}})\,\boldsymbol{\omega}_t$.
+\item \textbf{Plane mode:} since $\boldsymbol{u}=\boldsymbol{R}_f\transpose\boldsymbol{n}_0$ and $h=\boldsymbol{n}_0\transpose(\boldsymbol{p}_f-\boldsymbol{p}_0)$, their tangents are $\delta\boldsymbol{u} = \boldsymbol{u}\times\boldsymbol{\omega}_t$ and $\delta h = \boldsymbol{u}\transpose\boldsymbol{v}_t$. Thus
+  \begin{equation}
+    \delta\boldsymbol{g}_{c,\mathrm{plane},\mathrm{lin}} = K_{p,5}(\delta h\,\boldsymbol{u} + h\,\delta\boldsymbol{u}),\qquad
+    \delta\boldsymbol{g}_{c,\mathrm{plane},\mathrm{ang}} = (K_{p,0}\,\delta u_y,\,-K_{p,1}\,\delta u_x,\,0)\ \text{(wrench)},
+    \label{eq:constraint-plane-tangent}
+  \end{equation}
+  and $\delta\boldsymbol{\gamma}_{c,\mathrm{pos}} = \boldsymbol{Q}_c\bigl(\delta\boldsymbol{g}_{c,\mathrm{plane}} + \boldsymbol{\theta}_c^{\mathrm{loc}}(\boldsymbol{g}_{c,\mathrm{plane}})\bigr)$.
+\end{itemize}
+(In reverse mode, general matrix gains transpose to $\boldsymbol{K}_d\transpose$ and $\boldsymbol{K}_p\transpose$.)
 
 \begin{derivbox}{Placement-error tangent}
 \textbf{Point.} With $\boldsymbol{R}$ the frame's rotation and $\boldsymbol{x}$ its origin in the world, $\boldsymbol{e}=\boldsymbol{R}\transpose(\boldsymbol{x}-\boldsymbol{x}_{\mathrm{ref}})$. A
-pose tangent $t_f=(\boldsymbol{\omega}_t,\boldsymbol{v}_t)$ in the frame moves the frame as $\delta \boldsymbol{R}=\boldsymbol{R}[\boldsymbol{\omega}_t]_\times$ and $\delta \boldsymbol{x}=\boldsymbol{R}\boldsymbol{v}_t$, so
+pose tangent $\boldsymbol{t}_f=(\boldsymbol{\omega}_t,\boldsymbol{v}_t)$ in the frame moves the frame as $\delta \boldsymbol{R}=\boldsymbol{R}[\boldsymbol{\omega}_t]_\times$ and $\delta \boldsymbol{x}=\boldsymbol{R}\boldsymbol{v}_t$, so
 $\delta \boldsymbol{e}=-[\boldsymbol{\omega}_t]_\times \boldsymbol{R}\transpose(\boldsymbol{x}-\boldsymbol{x}_{\mathrm{ref}})+\boldsymbol{R}\transpose \boldsymbol{R}\boldsymbol{v}_t=\boldsymbol{v}_t-\boldsymbol{\omega}_t\times \boldsymbol{e}$.
 
-\textbf{Wrench.} $\boldsymbol{e}=\log(\boldsymbol{M}_{\mathrm{ref}}^{-1}\boldsymbol{M}_f)$ and $\boldsymbol{M}_f$ moves on the right, $\boldsymbol{M}_f\exp(t_f)$, so the logarithm moves
-by its right Jacobian's inverse, $\delta \boldsymbol{e}=\boldsymbol{J}_r^{-1}(\boldsymbol{e})t_f$ (Section~\ref{sec:manifolds}).
+\textbf{Wrench.} $\boldsymbol{e}=\log(\boldsymbol{M}_{\mathrm{ref}}^{-1}\boldsymbol{M}_f)$ and $\boldsymbol{M}_f$ moves on the right, $\boldsymbol{M}_f\exp(\boldsymbol{t}_f)$, so the logarithm moves
+by its right Jacobian's inverse, $\delta \boldsymbol{e}=\boldsymbol{J}_r^{-1}(\boldsymbol{e})\boldsymbol{t}_f$ (Section~\ref{sec:manifolds}). Similarly, for decoupled orientation error $\boldsymbol{e}_{\mathrm{ang}}=\log(\boldsymbol{R}_{\mathrm{ref}}\transpose\boldsymbol{R}_f)$, $\delta\boldsymbol{e}_{\mathrm{ang}}=\boldsymbol{J}_{r,\mathrm{SO}(3)}^{-1}(\boldsymbol{e}_{\mathrm{ang}})\boldsymbol{\omega}_t$.
+
+\textbf{Plane.} Since $\boldsymbol{n}_0$ and $\boldsymbol{p}_0$ are constant, $\delta\boldsymbol{u} = \delta(\boldsymbol{R}_f\transpose\boldsymbol{n}_0) = -[\boldsymbol{\omega}_t]_\times\boldsymbol{R}_f\transpose\boldsymbol{n}_0 = \boldsymbol{u}\times\boldsymbol{\omega}_t$ and $\delta h = \boldsymbol{n}_0\transpose\boldsymbol{R}_f\boldsymbol{v}_t = \boldsymbol{u}\transpose\boldsymbol{v}_t$.
 \end{derivbox}
 
 \subsubsection{Solving with \texorpdfstring{$\boldsymbol{K}$}{K}}
@@ -168,16 +179,12 @@ $\partial \boldsymbol{r}_1\transpose \boldsymbol{w}_1$ is RNEA-VJP (Section~\ref
 contacts' rotation cotangent~\eqref{eq:contact-rotation-cotangent}; $\partial \boldsymbol{r}_2\transpose \boldsymbol{w}_2$ is the contact
 accelerations' VJP with $\bar{\boldsymbol{r}}=\boldsymbol{w}_2$, plus the transpose of the Baumgarte tangent.
 
-\paragraph{The Baumgarte cotangent.} Map $\bar{\boldsymbol{r}}_c$ to the frame, $\bar{\boldsymbol{g}}=\boldsymbol{Q}_c\transpose\bar{\boldsymbol{r}}_c$ (read as a force),
-and project it, $\bar{\boldsymbol{g}}\to \boldsymbol{P}_c\bar{\boldsymbol{g}}$. The tangent~\eqref{eq:constraint-baumgarte-tangent} then transposes term by term:
-\begin{itemize}
-\item $\boldsymbol{K}_d$: the frame velocity's cotangent gains $\boldsymbol{K}_d\transpose\bar{\boldsymbol{g}}$, carried to the body by $\Ad{{}^f\boldsymbol{T}_b}\transpose$;
-\item $\boldsymbol{K}_p$, point: with $\boldsymbol{s}=\boldsymbol{K}_p\transpose\bar{\boldsymbol{g}}_{\mathrm{lin}}$, $\boldsymbol{s}\transpose(\boldsymbol{v}_t-\boldsymbol{\omega}_t\times \boldsymbol{e})=\boldsymbol{s}\transpose \boldsymbol{v}_t+\boldsymbol{\omega}_t\transpose(\boldsymbol{s}\times \boldsymbol{e})$,
-  so the pose cotangent gains $(\boldsymbol{s}\times \boldsymbol{e},\ \boldsymbol{s})$;
-\item $\boldsymbol{K}_p$, wrench: the pose cotangent gains $\boldsymbol{J}_r^{-\mathsf T}(\boldsymbol{e})\,\boldsymbol{K}_p\transpose\bar{\boldsymbol{g}}$;
-\item the turn: by $m\transpose(t\times \boldsymbol{x})=t\transpose(\boldsymbol{x}\times^*m)$, the pose cotangent gains $(\boldsymbol{P}_c\boldsymbol{g}_c)\times^*\bar{\boldsymbol{g}}$ for World and
-  its torque $\boldsymbol{\gamma}_{\mathrm{ang}}\times\bar{\boldsymbol{g}}_{\mathrm{ang}}+\boldsymbol{\gamma}_{\mathrm{lin}}\times\bar{\boldsymbol{g}}_{\mathrm{lin}}$ for
-  LocalWorldAligned, with $\boldsymbol{\gamma}=\boldsymbol{P}_c\boldsymbol{g}_c$.
+\paragraph{The Baumgarte cotangent.} Let $\operatorname{pull}(\boldsymbol{x}) := \boldsymbol{P}_c\boldsymbol{Q}_c\transpose\boldsymbol{x}$ map a contact-coordinate cotangent into the frame (read as a spatial force) and let $\operatorname{turn}^*(\boldsymbol{m},\bar{\boldsymbol{g}})$ be the transpose of $\boldsymbol{\theta}_c^{\mathrm{loc}}(\boldsymbol{m})$: zero for Local, $\boldsymbol{m}\times^*\bar{\boldsymbol{g}}$ for 6D World (since $\bar{\boldsymbol{g}}\transpose(\boldsymbol{t}_f\times\boldsymbol{m})=\boldsymbol{t}_f\transpose(\boldsymbol{m}\times^*\bar{\boldsymbol{g}})$), and torque $\boldsymbol{m}_\omega\times\bar{\boldsymbol{g}}_{\mathrm{ang}}+\boldsymbol{m}_\nu\times\bar{\boldsymbol{g}}_{\mathrm{lin}}$ for LWA (and 3D World points). The tangents~\eqref{eq:constraint-baumgarte-tangent}--\eqref{eq:constraint-plane-tangent} transpose term by term:
+\begin{itemize}[leftmargin=1.6em,itemsep=2pt]
+\item \textbf{Velocity damping ($\boldsymbol{K}_d$):} with $\bar{\boldsymbol{g}}_d = \operatorname{pull}(\boldsymbol{K}_d\transpose\bar{\boldsymbol{r}}_c)$, the frame velocity's cotangent gains $\bar{\boldsymbol{g}}_d$ (carried to the body by $\Ad{{}^f\boldsymbol{T}_b}\transpose$), and the pose cotangent gains $\operatorname{turn}^*(\boldsymbol{P}_c\boldsymbol{\mathcal{V}}_f,\bar{\boldsymbol{g}}_d)$.
+\item \textbf{Full mode, isotropic ($\boldsymbol{K}_p=k_p\boldsymbol{I}$):} with $\bar{\boldsymbol{g}} = \operatorname{pull}(\bar{\boldsymbol{r}}_c)$, the pose cotangent gains $\operatorname{turn}^*(k_p\boldsymbol{e}_c,\bar{\boldsymbol{g}})$ plus $(k_p\bar{\boldsymbol{g}}_{\mathrm{lin}}\times\boldsymbol{e}_c,\,k_p\bar{\boldsymbol{g}}_{\mathrm{lin}})$ for a point contact or $\boldsymbol{J}_r^{-\mathsf T}(\boldsymbol{e}_c)(k_p\bar{\boldsymbol{g}})$ for a wrench contact.
+\item \textbf{Full mode, anisotropic:} with $\bar{\boldsymbol{g}}_p = \operatorname{pull}(\boldsymbol{K}_p\transpose\bar{\boldsymbol{r}}_c)$, the pose cotangent gains $\operatorname{turn}^*(\boldsymbol{e}_c^{\mathrm{dec}},\bar{\boldsymbol{g}}_p)$, linear part $(\bar{\boldsymbol{g}}_{p,\mathrm{lin}}\times\boldsymbol{e}_{\mathrm{lin}},\,\bar{\boldsymbol{g}}_{p,\mathrm{lin}})$, and (for wrench contacts) angular part $\boldsymbol{J}_{r,\mathrm{SO}(3)}^{-\mathsf T}(\boldsymbol{e}_{\mathrm{ang}})\,\bar{\boldsymbol{g}}_{p,\mathrm{ang}}$.
+\item \textbf{Plane mode:} with $\bar{\boldsymbol{g}} = \operatorname{pull}(\bar{\boldsymbol{r}}_c)$ and $\bar{\boldsymbol{f}} = K_{p,5}\bar{\boldsymbol{g}}_{\mathrm{lin}}$, the pose cotangent gains $\operatorname{turn}^*(\boldsymbol{g}_{c,\mathrm{plane}},\bar{\boldsymbol{g}})$, linear contribution $(\bar{\boldsymbol{f}}\transpose\boldsymbol{u})\,\boldsymbol{u}$, angular height-normal contribution $h\,(\bar{\boldsymbol{f}}\times\boldsymbol{u})$, and (for wrench contacts) alignment contribution $(-K_{p,1}\bar{g}_{\mathrm{ang},y},\,K_{p,0}\bar{g}_{\mathrm{ang},x},\,0)\times\boldsymbol{u}$.
 \end{itemize}
 The pose cotangents reach $\bar{\boldsymbol{q}}$ through the reduction~\eqref{eq:pose-cotangent}, with the contact accelerations'
 own.
@@ -318,9 +325,9 @@ joint, and every quantity in $b$'s frame (accelerations gravity-free),
 \end{equation}
 and the frame's pose tangent along $q_k$ is $\Ad{{}^f\boldsymbol{T}_b}\boldsymbol{\mathcal{S}}_k$. Each column then goes through the
 residual~\eqref{eq:contact-acceleration} (with $\delta \boldsymbol{c}=\delta \boldsymbol{a}_{\mathrm{lin}}+\delta\boldsymbol{\omega}\times\boldsymbol{\nu}+\boldsymbol{\omega}\times
-\delta\boldsymbol{\nu}$ for the classical rows) and the Baumgarte tangent~\eqref{eq:constraint-baumgarte-tangent}, as the tangents do,
+\delta\boldsymbol{\nu}$ for the classical rows) and the Baumgarte tangents~\eqref{eq:constraint-baumgarte-tangent}--\eqref{eq:constraint-plane-tangent}, as the tangents do,
 but in the contacts' frames: $\partial(\boldsymbol{Q}^{-1}\boldsymbol{r}_2)=\boldsymbol{Q}^{-1}\partial \boldsymbol{r}_2+(\partial \boldsymbol{Q}^{-1})\boldsymbol{r}_2$, and $\boldsymbol{r}_2=0$ at the solution,
-so the frames' rows are those of equation~\eqref{eq:constraint-dense} without the coordinates' turn. The same walk gives
+so the outer coordinate turn drops out for isotropic gains and plane mode, while anisotropic per-axis $\boldsymbol{K}_d$ or $\boldsymbol{K}_p$ in non-Local coordinates retains the frame-space commutator term $\boldsymbol{Q}_c^{-1}\boldsymbol{K}\boldsymbol{Q}_c\bigl(\delta\boldsymbol{x}+\boldsymbol{\theta}_c^{\mathrm{loc}}(\boldsymbol{x})\bigr)-\boldsymbol{\theta}_c^{\mathrm{loc}}(\boldsymbol{Q}_c^{-1}\boldsymbol{K}\boldsymbol{Q}_c\boldsymbol{x})$ along $q_k$. The same walk gives
 $\boldsymbol{J}_{\mathrm{loc}}$, column by column, as $\boldsymbol{P}_c\,\Ad{{}^f\boldsymbol{T}_b}\boldsymbol{\mathcal{S}}_k$.
 
 \begin{derivbox}{Backward walk}

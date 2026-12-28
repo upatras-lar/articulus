@@ -11,6 +11,7 @@
 // and accelerations) is rebuilt from (q, v, a) by the kinematics and RNEA's forward passes,
 // which skips ABA's inward sweep, its most expensive part.
 
+#include <articulus/algorithm/aba_jvp.hpp>
 #include <articulus/algorithm/aba_vjp.hpp>
 
 #include <algorithm>
@@ -125,10 +126,74 @@ namespace articulus::detail
     }
 
     template <bool HasMimic, class T>
+    void aba_jvp_from_factors_pass(const ModelView<T>& model, Workspace<T>& workspace,
+        JvpWorkspace<T>& jvp, AbaFactors<T>& factors, const T* q, const T* v, const T* a,
+        const T* dq, const T* dv, const T* dtau, const SpatialForce<T>* external_forces,
+        const SpatialForce<T>* external_force_tangents, T* da, const ContactForces<T>* contacts,
+        const ParameterTangents<T>* param_tangents)
+    {
+        auto context = aba_factors_context<HasMimic>(model, workspace, factors, q, v, a,
+            static_cast<const T*>(nullptr), external_forces, static_cast<T*>(nullptr));
+        AttachedContacts<T> attached;
+        attach_contacts(context, workspace, contacts, attached);
+        if constexpr (!HasMimic) {
+            algorithm_core::forward_velocities(context);
+        }
+        algorithm_core::contact_wrenches_hook(context);
+        algorithm_core::forward_accelerations(
+            context, SpatialMotion<T> { Vec3<T> { }, -model.gravity });
+
+        context.a_input = a;
+        context.dq_input = dq;
+        context.dv_input = dv;
+        context.da_input = nullptr;
+        context.tangent_velocity_data = jvp.tangent_velocity_data();
+        context.tangent_acceleration_data = jvp.tangent_acceleration_data();
+        context.tangent_force_data = jvp.tangent_force_data();
+        context.external_force_tangents = external_force_tangents;
+        context.param_tangents
+            = (param_tangents != nullptr && !param_tangents->empty()) ? param_tangents : nullptr;
+        context.tau_output = da;
+        context.dtau_output = da;
+        context.ddq_output = da;
+        context.tau_input = dtau;
+        if constexpr (HasMimic) {
+            algorithm_core::aba_jvp_tangent_clustered(context);
+        } else {
+            algorithm_core::aba_jvp_tangent(context);
+        }
+    }
+
+    // aba_jvp()'s tangent from the factorization aba_keep_factors_unchecked() left in `factors`
+    // for the same (q, v, tau, external_forces, contacts), and its output `a`.
+    template <class T>
+    void aba_jvp_from_factors_unchecked(const ModelView<T>& model, Workspace<T>& workspace,
+        JvpWorkspace<T>& jvp, AbaFactors<T>& factors, const T* q, const T* v, const T* a,
+        const T* dq, const T* dv, const T* dtau, const SpatialForce<T>* external_forces,
+        const SpatialForce<T>* external_force_tangents, T* da,
+        const ContactForces<T>* contacts = nullptr,
+        const ParameterTangents<T>* param_tangents = nullptr)
+    {
+        try {
+            if (model.nmimic > 0) {
+                aba_jvp_from_factors_pass<true>(model, workspace, jvp, factors, q, v, a, dq, dv,
+                    dtau, external_forces, external_force_tangents, da, contacts, param_tangents);
+            } else {
+                aba_jvp_from_factors_pass<false>(model, workspace, jvp, factors, q, v, a, dq, dv,
+                    dtau, external_forces, external_force_tangents, da, contacts, param_tangents);
+            }
+        } catch (...) {
+            std::fill(da, da + model.nv, std::numeric_limits<T>::quiet_NaN());
+            throw;
+        }
+    }
+
+    template <bool HasMimic, class T>
     void aba_vjp_from_factors_pass(const ModelView<T>& model, Workspace<T>& workspace,
         VjpWorkspace<T>& vjp, AbaFactors<T>& factors, const T* q, const T* v, const T* tau,
         const T* a, const T* a_bar, const SpatialForce<T>* external_forces, T* tau_bar, T* q_bar,
-        T* v_bar, const ContactForces<T>* contacts)
+        T* v_bar, const ContactForces<T>* contacts,
+        ParameterCotangents<T>* param_cotangents = nullptr)
     {
         auto context = aba_factors_context<HasMimic>(
             model, workspace, factors, q, v, a, tau, external_forces, static_cast<T*>(nullptr));
@@ -146,8 +211,15 @@ namespace articulus::detail
         context.dtau_output = tau_bar;
         context.ddq_output = tau_bar;
         vjp.zero();
-        std::fill(q_bar, q_bar + model.nv, T(0));
-        std::fill(v_bar, v_bar + model.nv, T(0));
+        if (q_bar != nullptr) {
+            std::fill(q_bar, q_bar + model.nv, T(0));
+        }
+        if (v_bar != nullptr) {
+            std::fill(v_bar, v_bar + model.nv, T(0));
+        }
+        if (param_cotangents != nullptr) {
+            zero_parameter_cotangents(*param_cotangents, model.njoints, model.nv);
+        }
         context.velocity_cotangent_data = vjp.velocity_cotangent_data();
         context.acceleration_cotangent_data = vjp.acceleration_cotangent_data();
         context.force_cotangent_data = vjp.force_cotangent_data();
@@ -157,6 +229,7 @@ namespace articulus::detail
         context.q_bar_output = q_bar;
         context.v_bar_output = v_bar;
         context.a_bar_output = vjp.discard_a_bar_data();
+        context.param_cotangents = param_cotangents;
         if constexpr (HasMimic) {
             algorithm_core::aba_vjp_reverse_clustered(context);
         } else {
@@ -170,20 +243,25 @@ namespace articulus::detail
     void aba_vjp_from_factors_unchecked(const ModelView<T>& model, Workspace<T>& workspace,
         VjpWorkspace<T>& vjp, AbaFactors<T>& factors, const T* q, const T* v, const T* tau,
         const T* a, const T* a_bar, const SpatialForce<T>* external_forces, T* tau_bar, T* q_bar,
-        T* v_bar, const ContactForces<T>* contacts = nullptr)
+        T* v_bar, const ContactForces<T>* contacts = nullptr,
+        ParameterCotangents<T>* param_cotangents = nullptr)
     {
         try {
             if (model.nmimic > 0) {
                 aba_vjp_from_factors_pass<true>(model, workspace, vjp, factors, q, v, tau, a, a_bar,
-                    external_forces, tau_bar, q_bar, v_bar, contacts);
+                    external_forces, tau_bar, q_bar, v_bar, contacts, param_cotangents);
             } else {
                 aba_vjp_from_factors_pass<false>(model, workspace, vjp, factors, q, v, tau, a,
-                    a_bar, external_forces, tau_bar, q_bar, v_bar, contacts);
+                    a_bar, external_forces, tau_bar, q_bar, v_bar, contacts, param_cotangents);
             }
         } catch (...) {
             std::fill(tau_bar, tau_bar + model.nv, std::numeric_limits<T>::quiet_NaN());
-            std::fill(q_bar, q_bar + model.nv, std::numeric_limits<T>::quiet_NaN());
-            std::fill(v_bar, v_bar + model.nv, std::numeric_limits<T>::quiet_NaN());
+            if (q_bar != nullptr) {
+                std::fill(q_bar, q_bar + model.nv, std::numeric_limits<T>::quiet_NaN());
+            }
+            if (v_bar != nullptr) {
+                std::fill(v_bar, v_bar + model.nv, std::numeric_limits<T>::quiet_NaN());
+            }
             throw;
         }
     }

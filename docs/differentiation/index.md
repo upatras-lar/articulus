@@ -341,11 +341,20 @@ The scalar C++ calls use a reusable `VjpWorkspace`. SIMD and CUDA use their batc
 [PyTorch](../guides/pytorch.md) and [JAX](../guides/jax.md) use these VJPs in their backward passes; see
 [coverage](coverage.md) for the supported operations.
 
-When calling the forward pass and VJP separately (in C++ or Python `articulus.batch` / `articulus.cuda`),
-ABA-based operations (`aba`, `step`, `inverse_mass_matvec`, `constrained_aba`, `constrained_step`,
-`impulse_dynamics`) can also keep their forward factorization in an opaque `AbaFactors` or
-`ConstrainedAbaFactors` handle (`keep_factors=True` / `factors=` in Python; `*_keep_factors` /
-`*_vjp_from_factors` in C++) to skip recomputing the factorization in reverse mode.
+When calling the forward pass and derivative pass separately (in C++, scalar Python `articulus`, or
+batched Python `articulus.batch` / `articulus.cuda`), ABA-based and direct constrained operations can keep
+their forward factorization in an opaque `AbaFactors` or `ConstrainedAbaFactors` handle
+(`keep_factors=True` / `factors=` in Python; `*_keep_factors` / `*_vjp_from_factors` — plus
+`*_jvp_from_factors` on scalar — in C++) to skip recomputing the factorization across repeated matrix-free
+sweeps:
+
+- **Scalar (`articulus`, `articulus/algorithm/kept_factors.hpp`):** reuses factors for **both JVP and VJP**
+  on `step`, `constrained_step`, and `impulse_dynamics` in Python (`AbaFactors`/`ConstrainedAbaFactors`,
+  and `AbaFactors32`/`ConstrainedAbaFactors32` for `Model32`), plus `aba` and `constrained_aba` in C++
+  (scalar `ConstrainedAbaFactors` requires `ConstraintSolver::Direct`).
+- **Batched (`articulus.batch`, `articulus.cuda`, `algorithm/{simd,cuda}/kept_factors.hpp`):** reuses
+  factors for **VJP** on `aba`, `step`, `inverse_mass_matvec`, `constrained_aba`, `constrained_step`, and
+  `impulse_dynamics` (both `Recursive` and `Direct` solvers).
 
 For runnable examples, see [Tutorial 6](../tutorials/06-jvp-vjp.md#the-gradient-of-a-loss),
 [07: contact policy learning with friction-cone penalties](../examples/07_vjp_contact_policy_friction.md)

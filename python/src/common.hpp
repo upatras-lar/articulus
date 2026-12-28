@@ -757,6 +757,60 @@ namespace articulus_py
         }
     };
 
+    inline std::pair<std::array<double, 6>, bool> parse_baumgarte_gain(
+        nb::handle obj, const char* name)
+    {
+        if (nb::isinstance<nb::bool_>(obj)) {
+            throw nb::type_error(
+                (std::string(name) + " must be a scalar or a 6-element sequence").c_str());
+        }
+        if (nb::isinstance<nb::float_>(obj) || nb::isinstance<nb::int_>(obj)) {
+            const double s = nb::cast<double>(obj);
+            return { { s, s, s, s, s, s }, false };
+        }
+        if (nb::isinstance<nb::sequence>(obj) && !nb::isinstance<nb::str>(obj)
+            && !nb::isinstance<nb::bytes>(obj)) {
+            nb::sequence seq = nb::borrow<nb::sequence>(obj);
+            if (nb::len(seq) != 6) {
+                throw nb::value_error(
+                    (std::string(name)
+                        + " must be a scalar or a 6-element sequence (rx, ry, rz, x, y, z)")
+                        .c_str());
+            }
+            std::array<double, 6> v { };
+            for (std::size_t i = 0; i < 6; ++i) {
+                v[i] = nb::cast<double>(seq[i]);
+            }
+            return { v, true };
+        }
+        nb::object arr = nb::module_::import_("numpy").attr("asarray")(obj);
+        const int ndim = nb::cast<int>(arr.attr("ndim"));
+        if (ndim == 0) {
+            const double s = nb::cast<double>(arr.attr("item")());
+            return { { s, s, s, s, s, s }, false };
+        }
+        if (ndim != 1 || nb::cast<std::size_t>(arr.attr("size")) != 6) {
+            throw nb::value_error(
+                (std::string(name)
+                    + " must be a scalar or a 6-element sequence (rx, ry, rz, x, y, z)")
+                    .c_str());
+        }
+        std::array<double, 6> v { };
+        nb::sequence seq = nb::cast<nb::sequence>(arr.attr("tolist")());
+        for (std::size_t i = 0; i < 6; ++i) {
+            v[i] = nb::cast<double>(seq[i]);
+        }
+        return { v, true };
+    }
+
+    inline nb::object gain_to_python(const std::array<double, 6>& v, bool is_vector)
+    {
+        if (!is_vector) {
+            return nb::float_(v[0]);
+        }
+        return nb::make_tuple(v[0], v[1], v[2], v[3], v[4], v[5]);
+    }
+
     // The settings of the constrained dynamics, one class for both precisions: mu, tolerance and
     // mu_min left unset (None) take the precision's defaults of articulus::ConstraintSettings.
     struct PyConstraintSettings
@@ -766,8 +820,11 @@ namespace articulus_py
         int max_iterations { 50 };
         double mu_decrease { 0.1 };
         double mu_stall { 0.5 };
-        double Kp { };
-        double Kd { };
+        std::array<double, 6> Kp { };
+        std::array<double, 6> Kd { };
+        bool Kp_vector { false };
+        bool Kd_vector { false };
+        articulus::BaumgarteMode baumgarte_mode { articulus::BaumgarteMode::Full };
 
         template <class T> articulus::ConstraintSettings<T> get() const
         {
@@ -776,8 +833,11 @@ namespace articulus_py
             settings.max_iterations = max_iterations;
             settings.mu_decrease = static_cast<T>(mu_decrease);
             settings.mu_stall = static_cast<T>(mu_stall);
-            settings.Kp = static_cast<T>(Kp);
-            settings.Kd = static_cast<T>(Kd);
+            for (int i = 0; i < 6; ++i) {
+                settings.Kp[i] = static_cast<T>(Kp[static_cast<std::size_t>(i)]);
+                settings.Kd[i] = static_cast<T>(Kd[static_cast<std::size_t>(i)]);
+            }
+            settings.baumgarte_mode = baumgarte_mode;
             if (mu) {
                 settings.mu = static_cast<T>(*mu);
             }

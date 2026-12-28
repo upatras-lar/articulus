@@ -14,17 +14,22 @@ Proposition~\ref{math:prop:saddle} in Section~\ref{math:sec:constrained-derivati
 \code{aba\_vjp\_mimic.hpp}; multi-tangent JVP entry points across \code{algorithm/*\_jvp.hpp},
 \code{algorithm/simd/*\_jvp.hpp}, and \code{algorithm/cuda/*\_jvp.hpp}).
 
-\textbf{Kept-factor VJPs.} For frameworks and user loops that split forward and backward calls
+\textbf{Kept-factor JVPs and VJPs.} For frameworks and user loops that split forward and derivative calls
 (\code{articulus.torch}, \code{articulus.jax}, and direct C++/Python callers), public handles
 (\code{AbaFactors} and \code{ConstrainedAbaFactors} in \code{algorithm/kept\_factors.hpp},
 \code{algorithm/simd/kept\_factors.hpp}, and \code{algorithm/cuda/kept\_factors.hpp}, backed by
-\code{simd/detail/aba\_factors.hpp}, \code{cuda/detail/aba\_factors.hpp},
+\code{algorithm/detail/aba\_factors.hpp}, \code{simd/detail/aba\_factors.hpp}, \code{cuda/detail/aba\_factors.hpp},
 \code{simd/detail/rnea\_state.hpp}, \code{src/cuda/aba\_factors.cu}, \code{src/cuda/rnea\_state.cu},
 and \code{src/cuda/detail/kept\_factors\_context.hpp}) retain the primal ABA/constrained
-factorization or RNEA state from the forward pass so the backward pass skips recomputing the
-primal factorization. In Python, \code{articulus.batch} and \code{articulus.cuda} expose the same
-handles via \code{keep\_factors=True} and \code{factors=} on \code{aba}, \code{step},
-\code{inverse\_mass\_matvec}, \code{constrained\_aba}, \code{constrained\_step}, and
+factorization or RNEA state from the forward pass so subsequent sweeps skip recomputing the
+primal factorization. On scalar CPU (\code{algorithm/kept\_factors.hpp}), kept factors support
+both JVP and VJP (\code{*\_jvp\_from\_factors} and \code{*\_vjp\_from\_factors}) across
+\code{aba}, \code{step}, \code{constrained\_aba}, \code{constrained\_step}, and
+\code{impulse\_dynamics} (with scalar \code{ConstrainedAbaFactors} using the \code{Direct}
+solver). In Python, scalar \code{articulus} exposes \code{keep\_factors=True} and \code{factors=}
+on \code{step}, \code{constrained\_step}, and \code{impulse\_dynamics} (for both JVP and VJP),
+while \code{articulus.batch} and \code{articulus.cuda} expose them for VJP on \code{aba},
+\code{step}, \code{inverse\_mass\_matvec}, \code{constrained\_aba}, \code{constrained\_step}, and
 \code{impulse\_dynamics}.
 \end{ataglance}
 
@@ -39,13 +44,14 @@ kinematics, geometric Jacobians, center of mass (\code{com}, \code{Jcom}), and c
 operations (\code{integrate}, \code{difference})---also provide \emph{multi-tangent} overloads
 that propagate $K$ tangent directions simultaneously while sharing a single primal tree pass
 and factorization across all $K$ directions (on scalar, SIMD, and CUDA).
-When a caller invokes forward and backward separately (as in PyTorch autograd), retaining the
-per-body ABA factors $(\boldsymbol{\mathcal{U}}_i,\boldsymbol{D}_i)$ and primal acceleration via
-\code{aba\_keep\_factors} lets \code{aba\_vjp\_from\_factors} proceed straight to the
-matrix-free $\boldsymbol{M}^{-1}\bar{\boldsymbol{a}}$ solve and RNEA reverse sweep without
-re-running ABA's inertia elimination. Analogous kept-state paths exist for RNEA,
-\code{inverse\_mass\_matvec}, and constrained dynamics (reusing the forward Delassus or proximal
-factors via Math.~Proposition~\ref{math:prop:saddle}).
+When a caller invokes forward and derivative passes separately (as in PyTorch autograd or
+scalar sensitivity loops), retaining the per-body ABA factors $(\boldsymbol{\mathcal{U}}_i,\boldsymbol{D}_i)$
+and primal acceleration via \code{aba\_keep\_factors} lets \code{aba\_jvp\_from\_factors} (scalar)
+and \code{aba\_vjp\_from\_factors} proceed straight to the matrix-free $\boldsymbol{M}^{-1}$ solve
+and RNEA tangent or reverse sweep without re-running ABA's inertia elimination. Analogous
+kept-state paths exist for RNEA, \code{inverse\_mass\_matvec}, simulation steps, and constrained
+dynamics (reusing the forward Delassus or proximal factors via Math.~Proposition~\ref{math:prop:saddle},
+including scalar \code{Direct}-solver JVP and VJP reuse in \code{algorithm/kept\_factors.hpp}).
 
 \subsection{Verification}
 \label{sec:guide-derivative-tests}

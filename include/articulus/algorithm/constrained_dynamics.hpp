@@ -53,8 +53,12 @@ namespace articulus
                 throw std::invalid_argument(
                     "ConstraintSettings: tolerance must be finite and non-negative");
             }
-            if (!std::isfinite(settings.Kp) || !std::isfinite(settings.Kd)) {
+            if (!settings.Kp.all_finite() || !settings.Kd.all_finite()) {
                 throw std::invalid_argument("ConstraintSettings: Kp and Kd must be finite");
+            }
+            if (settings.baumgarte_mode != BaumgarteMode::Full
+                && settings.baumgarte_mode != BaumgarteMode::Plane) {
+                throw std::invalid_argument("ConstraintSettings: invalid baumgarte_mode");
             }
             if (settings.max_iterations < 0) {
                 throw std::invalid_argument(
@@ -350,10 +354,13 @@ namespace articulus
      * @brief The accelerations and contact forces of the constrained dynamics.
      *
      * Solves @f$M(q)a+h(q,v)-J_c(q)^{\mathsf T}\lambda=\tau@f$ and @f$J_ca+\dot J_cv+\gamma=0@f$, where the
-     * second is `contact_acceleration` plus the Baumgarte term
-     * @f$\gamma=K_dJ_cv+K_pe@f$ of `settings`, @f$e@f$ being each contact frame's placement error against its
-     * reference in the contact's coordinates (the position error of a point contact, the logarithm of
-     * @f$M_{\mathrm{ref}}^{-1}M_f@f$ of a wrench contact).
+     * second is `contact_acceleration` plus the Baumgarte term @f$\gamma@f$ of `settings`: velocity damping
+     * @f$K_d J_c v@f$ (scalar or per-axis 6-vector in contact coordinates) and position stabilization governed
+     * by `settings.baumgarte_mode` (`BaumgarteMode::Full` against `references`, using the @f$\mathrm{SE}(3)@f$
+     * logarithm for isotropic wrench gains, decoupled @f$\mathrm{SO}(3)\times\mathbb{R}^3@f$ per-axis for
+     * anisotropic 6-vector gains, and 3D position error for point contacts; or `BaumgarteMode::Plane` for
+     * normal height and surface-normal alignment, defaulting to horizontal ground @f$z=0@f$ when `references`
+     * is null).
      *
      * @param model Articulated model.
      * @param workspace Scratch paired with `model`.
@@ -367,10 +374,12 @@ namespace articulus
      *        `settings.warm_start` also the recursive solver's initial forces. The outputs must not alias
      *        the inputs (`v` included) or each other.
      * @param references Optional reference placements, 7 values per contact: a unit quaternion
+     *        @f$(w,x,y,z)@f$ and a position in the world, as a free-flyer configuration. Required for `Kp` in
+     *        `BaumgarteMode::Full` (where a point contact's rotation is not read); optional in
+     *        `BaumgarteMode::Plane` (where `nullptr` stabilizes against @f$z=0@f$ and a given reference defines
+     *        a tilted plane with origin @f$p_{\mathrm{ref}}@f$ and unit normal @f$R_{\mathrm{ref}} e_z@f$).
      * @param external_forces Optional body-local wrenches, one per body, held constant in each body's frame;
      *        `nullptr` for none.
-     *        @f$(w,x,y,z)@f$ and a position in the world, as a free-flyer configuration (the rotation of a point
-     *        contact is not read). Without them `Kp` is not used.
      * @return The refinements taken and the norm of the final constraint residual (in the contacts' frames).
      *
      * @impl

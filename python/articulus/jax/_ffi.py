@@ -389,17 +389,33 @@ def get_nominal_model_params(ref: ModelRef, is_f32: bool) -> tuple[Any, ...]:
         return val
 
 
+def _gain6_tuple(val: Any) -> tuple[float, float, float, float, float, float]:
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return (f, f, f, f, f, f)
+    arr = np.asarray(val, dtype=np.float64)
+    if arr.ndim == 0:
+        f = float(arr.item())
+        return (f, f, f, f, f, f)
+    if arr.ndim != 1 or arr.size != 6:
+        raise ValueError("Baumgarte gain must be a scalar or a 6-element sequence")
+    return tuple(float(x) for x in arr.tolist())
+
+
 def encode_constraint_settings(settings: Any, is_f32: bool) -> tuple[int, int, tuple[float, ...]]:
-    """Return hashable `(solver_code, max_iterations, (mu, tol, mu_min, mu_dec, mu_stall, Kp, Kd))`."""
-    from .. import ConstraintSolver
+    """Return hashable `(solver_code, max_iterations, (mu, tol, mu_min, mu_dec, mu_stall, *Kp6, *Kd6, mode))`."""
+    from .. import BaumgarteMode, ConstraintSolver
 
     def_mu = 1e-3 if is_f32 else 1e-4
     def_tol = 1e-5 if is_f32 else 1e-10
     def_mu_min = 1e-5 if is_f32 else 1e-9
 
     if settings is None:
-        return (0, 50, (def_mu, def_tol, def_mu_min, 0.1, 0.5, 0.0, 0.0))
+        return (0, 50, (def_mu, def_tol, def_mu_min, 0.1, 0.5) + (0.0,) * 12 + (0.0,))
     solver_code = 1 if settings.solver == ConstraintSolver.DIRECT else 0
+    mode_code = 1.0 if settings.baumgarte_mode == BaumgarteMode.PLANE else 0.0
+    kp6 = _gain6_tuple(settings.Kp)
+    kd6 = _gain6_tuple(settings.Kd)
     return (
         solver_code,
         int(settings.max_iterations),
@@ -409,8 +425,9 @@ def encode_constraint_settings(settings: Any, is_f32: bool) -> tuple[int, int, t
             def_mu_min if settings.mu_min is None else float(settings.mu_min),
             float(settings.mu_decrease),
             float(settings.mu_stall),
-            float(settings.Kp),
-            float(settings.Kd),
+            *kp6,
+            *kd6,
+            mode_code,
         ),
     )
 

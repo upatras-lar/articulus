@@ -23,7 +23,7 @@ namespace articulus::detail::algorithm_core
     ARTICULUS_HD bool constraint_needs_pose(const Context& context, const Settings& settings)
     {
         return context.contact_set->has_world_coordinates()
-            || (settings.Kp != 0 && context.constraint_references != nullptr);
+            || constraint_has_position_stabilization(context, settings);
     }
 
     // The tangent of the placement error along the frame's tangent twist t.
@@ -47,48 +47,106 @@ namespace articulus::detail::algorithm_core
         return constraint_se3(error, 1, t);
     }
 
-    // dr += the tangent of gamma in the contacts' coordinates, T_c (P (Kd dV + Kp de) + t x
-    // gamma_f), the last term being the turn of the coordinates (its rotation for
-    // LocalWorldAligned). The bodies' velocity tangents are done, and with constraint_needs_pose
-    // the pose tangents.
+    // Tangent of the decoupled SO(3) x R^3 error in the contact frame.
+    template <class Context>
+    ARTICULUS_HD SpatialMotion<typename Context::value_type> constraint_decoupled_error_tangent(
+        Context& context, int contact, const SpatialMotion<typename Context::value_type>& t)
+    {
+        using value_type = typename Context::value_type;
+        const auto value = [&](int entry) { return context.constraint_reference(contact, entry); };
+        const auto W = contact_frame_from_world(context, contact);
+        const Vec3<value_type> e_lin
+            = W.E * (W.r - Vec3<value_type> { value(4), value(5), value(6) });
+        const Vec3<value_type> de_lin = t.linear - t.angular.cross(e_lin);
+        if (context.contact_set->is_point(contact)) {
+            return { Vec3<value_type> { }, de_lin };
+        }
+        const Mat3<value_type> Rt
+            = Quaternion<value_type> { value(0), value(1), value(2), value(3) }
+                  .unit_matrix()
+                  .transpose();
+        const Vec3<value_type> de_ang
+            = constraint_so3(SO3<value_type>(Rt * W.E.transpose()), 1, t.angular);
+        return { de_ang, de_lin };
+    }
+
+    // Tangent of constraint_plane_position_term in the contact frame along twist t.
+    template <class Context, class Settings>
+    ARTICULUS_HD SpatialMotion<typename Context::value_type>
+    constraint_plane_position_term_tangent(Context& context, const Settings& settings, int contact,
+        const SpatialMotion<typename Context::value_type>& t)
+    {
+        using value_type = typename Context::value_type;
+        Vec3<value_type> u { };
+        value_type h { };
+        constraint_plane_normal_and_height(context, contact, u, h);
+        const Vec3<value_type> du = u.cross(t.angular);
+        const value_type dh = u.dot(t.linear);
+        const Vec3<value_type> dlin = (u * dh + du * h) * value_type(settings.Kp[5]);
+        if (context.contact_set->is_point(contact)) {
+            return { Vec3<value_type> { }, dlin };
+        }
+        const Vec3<value_type> dang { du.y * value_type(settings.Kp[0]),
+            -du.x * value_type(settings.Kp[1]), value_type(0) };
+        return { dang, dlin };
+    }
+
+    // dr += the tangent of gamma in the contacts' coordinates. The bodies' velocity tangents are
+    // done, and with constraint_needs_pose the pose tangents.
     template <class Context, class Settings>
     ARTICULUS_HD void add_baumgarte_jvp(
         Context& context, const Settings& settings, typename Context::scalar_type* dr)
     {
         using value_type = typename Context::value_type;
-        const bool position = settings.Kp != 0 && context.constraint_references != nullptr;
-        if (settings.Kd == 0 && !position) {
+        const bool velocity = settings.Kd.any_nonzero();
+        const bool position = constraint_has_position_stabilization(context, settings);
+        if (!velocity && !position) {
             return;
         }
         const auto& set = *context.contact_set;
         for (int contact = 0; contact < set.count; ++contact) {
             const auto X = contact_placement(context, contact);
             const int body = set.body[contact];
-            const auto V = X.apply_motion(context.velocity(body));
-            const auto gamma = constraint_baumgarte(context, settings, contact, V);
-            SpatialMotion<value_type> d { };
-            if (settings.Kd != 0) {
-                d += X.apply_motion(context.tangent_velocity(body)) * value_type(settings.Kd);
-            }
             const ReferenceFrame coordinates = set.coordinates(contact);
             SpatialMotion<value_type> t { };
             if (position || coordinates != ReferenceFrame::Local) {
                 t = X.apply_motion(context.contact_motion(body));
             }
+            SpatialMotion<value_type> d_coord { };
+            if (velocity) {
+                const auto Pv
+                    = constraint_projection(context, contact, X.apply_motion(context.velocity(body)));
+                const auto Pdv = constraint_projection(
+                    context, contact, X.apply_motion(context.tangent_velocity(body)));
+                const auto dv_turned = Pdv + constraint_coord_turn(coordinates, t, Pv);
+                d_coord += constraint_scale_motion(
+                    settings.Kd, constraint_motion_to_coordinates(context, contact, dv_turned));
+            }
             if (position) {
-                d += constraint_placement_error_tangent(context, contact, t)
-                    * value_type(settings.Kp);
+                if (settings.baumgarte_mode == BaumgarteMode::Plane) {
+                    const auto gp = constraint_plane_position_term(context, settings, contact);
+                    const auto dgp
+                        = constraint_plane_position_term_tangent(context, settings, contact, t);
+                    d_coord += constraint_motion_to_coordinates(
+                        context, contact, dgp + constraint_coord_turn(coordinates, t, gp));
+                } else if (settings.Kp.is_isotropic()) {
+                    const auto gp = constraint_projection(context, contact,
+                        constraint_placement_error(context, contact) * value_type(settings.Kp[0]));
+                    const auto dgp = constraint_projection(context, contact,
+                        constraint_placement_error_tangent(context, contact, t)
+                            * value_type(settings.Kp[0]));
+                    d_coord += constraint_motion_to_coordinates(
+                        context, contact, dgp + constraint_coord_turn(coordinates, t, gp));
+                } else {
+                    const auto e = constraint_decoupled_error(context, contact);
+                    const auto de = constraint_decoupled_error_tangent(context, contact, t);
+                    const auto de_turned = de + constraint_coord_turn(coordinates, t, e);
+                    d_coord += constraint_scale_motion(
+                        settings.Kp, constraint_motion_to_coordinates(context, contact, de_turned));
+                }
             }
-            d = constraint_projection(context, contact, d);
-            if (coordinates == ReferenceFrame::LocalWorldAligned) {
-                d += SpatialMotion<value_type> { t.angular.cross(gamma.angular),
-                    t.angular.cross(gamma.linear) };
-            } else if (coordinates == ReferenceFrame::World) {
-                d += cross_motion(t, gamma);
-            }
-            store_contact_motion(context, dr, contact,
-                load_contact_motion(context, dr, contact)
-                    + constraint_motion_to_coordinates(context, contact, d));
+            store_contact_motion(
+                context, dr, contact, load_contact_motion(context, dr, contact) + d_coord);
         }
     }
 
@@ -108,7 +166,7 @@ namespace articulus::detail::algorithm_core
         Context& context, const Settings& settings, typename Context::scalar_type* dr)
     {
         contact_acceleration_tangent(context, dr);
-        if (settings.Kp != 0 && context.constraint_references != nullptr
+        if (constraint_has_position_stabilization(context, settings)
             && !context.contact_set->has_world_coordinates()) {
             contact_world_transforms(context);
             contact_pose_tangents(context);
@@ -183,7 +241,7 @@ namespace articulus::detail::algorithm_core
             contact_world_transforms(context);
         }
         contact_acceleration_tangent_from_gravity_state(context, rhs_contacts);
-        if (settings.Kp != 0 && context.constraint_references != nullptr
+        if (constraint_has_position_stabilization(context, settings)
             && !context.contact_set->has_world_coordinates()) {
             contact_world_transforms(context);
             contact_pose_tangents(context);

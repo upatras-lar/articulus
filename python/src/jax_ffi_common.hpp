@@ -124,8 +124,9 @@ namespace articulus_py::jax_ffi
     inline articulus::ConstraintSettings<T> decode_constraint_settings(
         std::int64_t solver_code, std::int64_t max_iterations, ffi::Span<const double> f64)
     {
-        if (f64.size() != 7) {
-            throw std::invalid_argument("ConstraintSettings requires 7 float64 attributes");
+        if (f64.size() != 7 && f64.size() != 18) {
+            throw std::invalid_argument(
+                "ConstraintSettings requires 7 or 18 float64 attributes");
         }
         articulus::ConstraintSettings<T> s;
         s.solver = solver_code == 1 ? articulus::ConstraintSolver::Direct
@@ -137,8 +138,18 @@ namespace articulus_py::jax_ffi
         s.mu_min = static_cast<T>(p[2]);
         s.mu_decrease = static_cast<T>(p[3]);
         s.mu_stall = static_cast<T>(p[4]);
-        s.Kp = static_cast<T>(p[5]);
-        s.Kd = static_cast<T>(p[6]);
+        if (f64.size() == 7) {
+            s.Kp = static_cast<T>(p[5]);
+            s.Kd = static_cast<T>(p[6]);
+            s.baumgarte_mode = articulus::BaumgarteMode::Full;
+        } else {
+            for (int i = 0; i < 6; ++i) {
+                s.Kp[i] = static_cast<T>(p[5 + i]);
+                s.Kd[i] = static_cast<T>(p[11 + i]);
+            }
+            s.baumgarte_mode = p[17] != 0.0 ? articulus::BaumgarteMode::Plane
+                                            : articulus::BaumgarteMode::Full;
+        }
         s.warm_start = false;
         return s;
     }

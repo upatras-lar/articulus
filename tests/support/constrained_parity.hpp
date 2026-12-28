@@ -71,12 +71,49 @@ namespace articulus_test::constrained_parity
         return values;
     }
 
+    enum class BaumgarteVariant
+    {
+        Default,
+        FullAniso,
+        PlaneFlat,
+        PlaneTilted,
+    };
+
     struct Case
     {
         std::vector<articulus::Contact> contacts;
         bool baumgarte;
         articulus::ConstraintSolver solver { articulus::ConstraintSolver::Recursive };
+        BaumgarteVariant variant { BaumgarteVariant::Default };
     };
+
+    template <class T> ConstraintSettings<T> case_settings(const Case& c)
+    {
+        ConstraintSettings<T> s = settings_of<T>(c.baumgarte, c.solver);
+        if (c.variant == BaumgarteVariant::FullAniso) {
+            s.baumgarte_mode = articulus::BaumgarteMode::Full;
+            s.Kp = { T(2), T(3), T(4), T(5), T(6), T(7) };
+            s.Kd = { T(0.5), T(0.8), T(1.1), T(1.4), T(1.7), T(2.0) };
+        } else if (c.variant == BaumgarteVariant::PlaneFlat
+            || c.variant == BaumgarteVariant::PlaneTilted) {
+            s.baumgarte_mode = articulus::BaumgarteMode::Plane;
+            s.Kp = { T(4), T(6), T(0), T(0), T(0), T(8) };
+            s.Kd = { T(0.6), T(0.9), T(1.2), T(1.5), T(1.8), T(2.1) };
+        }
+        return s;
+    }
+
+    inline bool case_uses_refs(const Case& c)
+    {
+        if (c.variant == BaumgarteVariant::PlaneFlat) {
+            return false;
+        }
+        if (c.variant == BaumgarteVariant::FullAniso
+            || c.variant == BaumgarteVariant::PlaneTilted) {
+            return true;
+        }
+        return c.baumgarte;
+    }
 
     template <class T>
     Results<T> oracle(const std::vector<articulus::Model<T>>& models, const Case& c,
@@ -86,7 +123,8 @@ namespace articulus_test::constrained_parity
         const std::size_t nq = static_cast<std::size_t>(b.nq), nv = static_cast<std::size_t>(b.nv);
         const std::size_t dim = static_cast<std::size_t>(in.dimension);
         const std::size_t count = c.contacts.size();
-        const ConstraintSettings<T> settings = settings_of<T>(c.baumgarte, c.solver);
+        const ConstraintSettings<T> settings = case_settings<T>(c);
+        const bool use_refs = case_uses_refs(c);
         Results<T> out;
         const auto slot = [&](const char* name, std::size_t entries, int robot) -> T* {
             auto& values = out[name];
@@ -110,7 +148,7 @@ namespace articulus_test::constrained_parity
             const T* tau = in.tau.data() + robot * nv;
             const T* dtau = in.dtau.data() + robot * nv;
             const T* r_bar = in.r_bar.data() + robot * dim;
-            const T* refs = c.baumgarte ? references.data() + robot * count * 7 : nullptr;
+            const T* refs = use_refs ? references.data() + robot * count * 7 : nullptr;
             if (!impulses_only) {
                 articulus::constrained_aba(model, ws, set, q, v, tau, settings, slot("a", nv, r),
                     slot("lambda", dim, r), refs);

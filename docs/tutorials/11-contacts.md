@@ -111,7 +111,10 @@ When the contacts must hold, `constrained_aba` solves for the accelerations and 
   `ConstraintSettings(solver=arti.ConstraintSolver.DIRECT)` (C++: `ConstraintSolver::Direct`) factors the system instead. `result.residual` tells whether it
   converged.
 - **Drift.** The condition is on the accelerations, so positions drift slowly in a simulation. Baumgarte
-  gains (`Kp`, `Kd` in the settings) pull the contacts back to reference poses.
+  gains (`Kp`, `Kd` in the settings — either scalars or 6-element per-axis `(rx, ry, rz, x, y, z)` vectors)
+  pull the contacts back to reference poses (`BaumgarteMode.FULL`), or stabilize only surface-normal height
+  and alignment while leaving tangent position and yaw free (`BaumgarteMode.PLANE`, defaulting to $z = 0$
+  without `references`).
 - **Impacts.** `impulse_dynamics` gives the velocity jump when contacts close.
 - **Redundant contacts** (four flat feet, say) have unique accelerations but not unique forces. See
   [Constrained dynamics](../guides/contacts.md#constrained-dynamics) for which forces you get.
