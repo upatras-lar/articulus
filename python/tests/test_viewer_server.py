@@ -436,3 +436,276 @@ def test_tga_texture_is_served(model, tmp_path):
     assert status == 200
     assert "Content-Type: image/x-tga" in headers
     assert body == b"TGA_DATA"
+
+
+def post_raw(port, path, body=b"", content_type="application/octet-stream", host=None, extra=""):
+    host = host if host is not None else f"127.0.0.1:{port}"
+    header = (
+        f"POST {path} HTTP/1.1\r\n"
+        f"Host: {host}\r\n"
+        f"Content-Type: {content_type}\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        f"{extra}\r\n"
+    ).encode()
+    with socket.create_connection(("127.0.0.1", port), timeout=5.0) as conn:
+        conn.sendall(header + body)
+        data = b""
+        while True:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    head, _, resp_body = data.partition(b"\r\n\r\n")
+    lines = head.decode().split("\r\n")
+    status = int(lines[0].split()[1]) if lines and lines[0] else 0
+    return status, lines[1:], resp_body
+
+
+def parse_binary_batch_frame(payload):
+    """Parses the viewer's ARTI v1 binary batch frame."""
+    assert len(payload) >= 16
+    magic, version, num_mb, num_ob = struct.unpack_from("<4sIII", payload, 0)
+    assert magic == b"ARTI" and version == 1
+    offset = 16
+    model_batches = []
+    for _ in range(num_mb):
+        index, count, nb, flags = struct.unpack_from("<IIII", payload, offset)
+        offset += 16
+        pose_bytes = count * nb * 7 * 4
+        poses = np.frombuffer(payload, dtype="<f4", count=count * nb * 7, offset=offset).reshape(count, nb, 7)
+        offset += pose_bytes
+        colors = None
+        if flags & 1:
+            colors = np.frombuffer(payload, dtype="<f4", count=count * 4, offset=offset).reshape(count, 4)
+            offset += count * 4 * 4
+        model_batches.append({"index": index, "count": count, "num_bodies": nb, "poses": poses, "colors": colors})
+    object_batches = []
+    for _ in range(num_ob):
+        index, count, flags, _ = struct.unpack_from("<IIII", payload, offset)
+        offset += 16
+        poses = np.frombuffer(payload, dtype="<f4", count=count * 7, offset=offset).reshape(count, 7)
+        offset += count * 7 * 4
+        scales = None
+        if flags & 2:
+            scales = np.frombuffer(payload, dtype="<f4", count=count * 3, offset=offset).reshape(count, 3)
+            offset += count * 3 * 4
+        colors = None
+        if flags & 1:
+            colors = np.frombuffer(payload, dtype="<f4", count=count * 4, offset=offset).reshape(count, 4)
+            offset += count * 4 * 4
+        object_batches.append({"index": index, "count": count, "poses": poses, "scales": scales, "colors": colors})
+    assert offset == len(payload)
+    return model_batches, object_batches
+
+
+def test_instanced_model_and_object_batches_binary_protocol(model):
+    count = 4
+    grid = np.repeat(np.eye(4)[None], count, axis=0)
+    grid[:, 0, 3] = np.arange(count, dtype=np.float64) * 1.5
+    colors = np.array([[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0],
+                       [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 0.5]])
+    scales = np.array([[1.0, 2.0, 3.0], [0.5, 0.5, 0.5], [2.0, 1.0, 1.0], [1.0, 1.0, 4.0]])
+
+    mb = arti.viz.ModelBatch(model, count=count, name="robots", poses=grid, colors=colors)
+    ob = arti.viz.ObjectBatch("boxes", kind="box", count=count, size=np.array([0.2, 0.2, 0.2]),
+                              poses=grid, scales=scales, colors=colors)
+    viewer = arti.viz.Viewer([], model_batches=[mb], object_batches=[ob], port=0)
+    assert viewer.model_count == 0
+    assert viewer.model_batch_count == 1
+    assert viewer.object_batch_count == 1
+
+    tab, reader, scene = open_tab(viewer)
+    try:
+        assert len(scene["modelBatches"]) == 1
+        assert scene["modelBatches"][0]["count"] == count
+        assert len(scene["objectBatches"]) == 1
+        assert scene["objectBatches"][0]["count"] == count
+
+        # Initial binary batch frame immediately follows initial text frame
+        opcode, payload = read_frame(reader)
+        assert opcode == 2
+        mbs, obs = parse_binary_batch_frame(payload)
+        assert len(mbs) == 1 and len(obs) == 1
+        np.testing.assert_allclose(mbs[0]["poses"][:, 0, 0], grid[:, 0, 3], atol=1e-5)
+        np.testing.assert_allclose(mbs[0]["colors"], colors, atol=1e-5)
+        np.testing.assert_allclose(obs[0]["poses"][:, 0], grid[:, 0, 3], atol=1e-5)
+        np.testing.assert_allclose(obs[0]["scales"], scales, atol=1e-5)
+        np.testing.assert_allclose(obs[0]["colors"], colors, atol=1e-5)
+
+        # Update via batched Update.apply()
+        moved = grid.copy()
+        moved[:, 2, 3] = 2.5
+        upd = (arti.viz.Update()
+               .model_batch_instance_poses(0, moved)
+               .model_batch_colors(0, None)
+               .object_batch_poses(0, moved)
+               .object_batch_scales(0, None))
+        viewer.apply(upd)
+        opcode, payload = read_frame(reader)
+        assert opcode == 2
+        mbs, obs = parse_binary_batch_frame(payload)
+        np.testing.assert_allclose(mbs[0]["poses"][:, 0, 2], 2.5, atol=1e-5)
+        assert mbs[0]["colors"] is None
+        np.testing.assert_allclose(obs[0]["poses"][:, 2], 2.5, atol=1e-5)
+        assert obs[0]["scales"] is None
+    finally:
+        tab.close()
+
+    # Shorthand Viewer(model, count=...) constructor
+    short_viewer = arti.viz.Viewer(model, count=3, poses=grid[:3], port=0)
+    assert short_viewer.model_batch_count == 1
+    body_poses = np.repeat(np.eye(4)[None, None], 3, axis=0)
+    body_poses = np.repeat(body_poses, model.num_bodies, axis=1)
+    body_poses[:, 0, 2, 3] = 0.75
+    short_viewer.update_batch_poses(body_poses)
+    tab2, reader2, _ = open_tab(short_viewer)
+    try:
+        opcode, payload = read_frame(reader2)
+        assert opcode == 2
+        mbs, _ = parse_binary_batch_frame(payload)
+        np.testing.assert_allclose(mbs[0]["poses"][:, 0, 2], 0.75, atol=1e-5)
+    finally:
+        tab2.close()
+
+
+def test_camera_commands_are_sent_and_replayed(model):
+    viewer = arti.viz.Viewer(model, port=0)
+    tab, reader, _ = open_tab(viewer)
+    try:
+        viewer.set_camera(np.array([2.0, -3.0, 1.5]), np.array([0.0, 0.5, 0.2]), fov=42.0)
+        opcode, payload = read_frame(reader)
+        assert opcode == 1
+        msg = json.loads(payload)
+        assert msg["type"] == "camera"
+        assert msg["position"] == pytest.approx([2.0, -3.0, 1.5])
+        assert msg["target"] == pytest.approx([0.0, 0.5, 0.2])
+        assert msg["fov"] == pytest.approx(42.0)
+
+        # Late-joining tab receives the active camera message automatically
+        tab2, reader2, _ = open_tab(viewer)
+        try:
+            opcode2, payload2 = read_frame(reader2)
+            assert opcode2 == 1
+            assert json.loads(payload2)["type"] == "camera"
+        finally:
+            tab2.close()
+
+        viewer.reset_camera()
+        opcode, payload = read_frame(reader)
+        assert opcode == 1
+        assert json.loads(payload) == {"type": "command", "command": "reset_camera"}
+    finally:
+        tab.close()
+
+
+def test_capture_upload_protocol_and_security(model, tmp_path):
+    import threading
+
+    viewer = arti.viz.Viewer(model, port=0)
+    port = viewer.port
+
+    # Unauthorized or malformed POST requests are rejected cleanly
+    assert post_raw(port, "/other", b"x")[0] == 405
+    assert post_raw(port, "/capture?token=0123456789abcdef&id=0123456789abcdef", b"x",
+                    host=f"evil.example:{port}")[0] == 403
+    assert post_raw(port, "/capture?token=0123456789abcdef&id=0123456789abcdef", b"x",
+                    extra="Origin: http://evil.example\r\n")[0] == 403
+    assert post_raw(port, "/capture?token=0123456789abcdef&id=0123456789abcdef", b"x")[0] == 404
+    assert request(port, f"POST /capture?token=0123456789abcdef&id=0123456789abcdef HTTP/1.1\r\n"
+                         f"Host: 127.0.0.1:{port}\r\n\r\n")[0] == 411
+
+    tab, reader, scene = open_tab(viewer)
+    token = scene["readyToken"]
+    assert get(port, f"/ready?token={token}")[0] == 200
+
+    fake_png = b"\x89PNG\r\n\x1a\nFAKE_PNG_DATA"
+    fake_webm = b"\x1a\x45\xdf\xa3FAKE_WEBM_DATA"
+
+    # Simulated browser loop answering commands over POST /capture
+    errors = []
+
+    def browser_agent(expected_commands):
+        try:
+            for action in expected_commands:
+                opcode, payload = read_frame(reader)
+                assert opcode == 1
+                cmd = json.loads(payload)
+                assert cmd["type"] == "command"
+                assert cmd["command"] == action["command"]
+                if action.get("disconnect"):
+                    reader.close()
+                    tab.close()
+                    return
+                extra = f"X-Capture-Error: {action['error']}\r\n" if action.get("error") else ""
+                status, _, _ = post_raw(
+                    port,
+                    f"/capture?token={token}&id={cmd['id']}",
+                    body=action.get("body", b""),
+                    content_type=action.get("content_type", "application/octet-stream"),
+                    extra=extra,
+                )
+                assert status == 200
+        except Exception as exc:
+            errors.append(exc)
+
+    try:
+        # 1. screenshot() + save_screenshot()
+        worker = threading.Thread(target=browser_agent, args=([
+            {"command": "screenshot", "body": fake_png, "content_type": "image/png"},
+            {"command": "screenshot", "body": fake_png, "content_type": "image/jpeg"},
+            {"command": "screenshot", "error": "webgl context lost"},
+        ],))
+        worker.start()
+        assert viewer.screenshot(width=640, height=360, format="png") == fake_png
+        out_jpg = tmp_path / "shot.jpg"
+        viewer.save_screenshot(str(out_jpg), width=320, height=240)
+        assert out_jpg.read_bytes() == fake_png
+        with pytest.raises(RuntimeError, match="webgl context lost"):
+            viewer.screenshot()
+        worker.join(timeout=5.0)
+        assert not errors
+
+        # 2. start_recording() + stop_recording() + save_recording()
+        worker = threading.Thread(target=browser_agent, args=([
+            {"command": "start_recording", "body": b"ok", "content_type": "video/webm"},
+            {"command": "stop_recording", "body": fake_webm, "content_type": "video/webm"},
+            {"command": "start_recording", "body": b"ok", "content_type": "video/webm"},
+            {"command": "stop_recording", "body": fake_webm, "content_type": "video/mp4"},
+        ],))
+        worker.start()
+        assert not viewer.is_recording
+        viewer.start_recording(width=640, height=360, fps=30)
+        assert viewer.is_recording
+        with pytest.raises(RuntimeError, match="already in progress"):
+            viewer.start_recording()
+        video = viewer.stop_recording()
+        assert not viewer.is_recording
+        assert video.data == fake_webm
+        assert bytes(video) == fake_webm
+        assert len(video) == len(fake_webm)
+        assert video.mime_type == "video/webm"
+        saved_vid = tmp_path / "clip.webm"
+        video.save(str(saved_vid))
+        assert saved_vid.read_bytes() == fake_webm
+
+        viewer.start_recording(fps=24)
+        out_mp4 = tmp_path / "clip2.mp4"
+        mime = viewer.save_recording(str(out_mp4))
+        assert mime == "video/mp4"
+        assert out_mp4.read_bytes() == fake_webm
+        worker.join(timeout=5.0)
+        assert not errors
+
+        # 3. Tab disconnect mid-capture fails fast (does not wait 10s timeout)
+        worker = threading.Thread(target=browser_agent, args=([
+            {"command": "screenshot", "disconnect": True},
+        ],))
+        worker.start()
+        t0 = time.monotonic()
+        with pytest.raises(RuntimeError, match="disconnected"):
+            viewer.screenshot(timeout=10.0)
+        assert time.monotonic() - t0 < 2.0
+        worker.join(timeout=5.0)
+        assert not errors
+    finally:
+        tab.close()
