@@ -62,6 +62,54 @@ namespace articulus::viz::net
         constexpr std::size_t max_connections = 64;
         // The largest client frame payload read (and dropped); larger ones end the connection.
         constexpr std::uint64_t max_client_frame_bytes = 64 * 1024;
+        // Largest screenshot / video upload accepted over POST /capture.
+        constexpr std::uint64_t max_capture_bytes = std::uint64_t(512) << 20;
+        constexpr int capture_upload_timeout_seconds = 30;
+
+        bool is_hex_token(const std::string& token)
+        {
+            return token.size() == 16
+                && token.find_first_not_of("0123456789abcdef") == std::string::npos;
+        }
+
+        std::string query_param(const std::string& query, const std::string& key)
+        {
+            std::size_t pos = 0;
+            while (pos <= query.size()) {
+                std::size_t amp = query.find('&', pos);
+                if (amp == std::string::npos) {
+                    amp = query.size();
+                }
+                const std::size_t eq = query.find('=', pos);
+                if (eq != std::string::npos && eq < amp) {
+                    if (query.compare(pos, eq - pos, key) == 0) {
+                        return query.substr(eq + 1, amp - eq - 1);
+                    }
+                }
+                pos = amp + 1;
+            }
+            return { };
+        }
+
+        bool parse_content_length(const std::string& value, std::uint64_t& out)
+        {
+            if (value.empty()) {
+                return false;
+            }
+            std::uint64_t parsed = 0;
+            for (const char c : value) {
+                if (c < '0' || c > '9') {
+                    return false;
+                }
+                const std::uint64_t digit = static_cast<std::uint64_t>(c - '0');
+                if (parsed > (UINT64_MAX - digit) / 10) {
+                    return false;
+                }
+                parsed = parsed * 10 + digit;
+            }
+            out = parsed;
+            return true;
+        }
 
         bool send_all(int socket, const char* data, std::size_t size)
         {
@@ -375,6 +423,11 @@ namespace articulus::viz::net
             return write_ws_frame(socket, 0x1, payload);
         }
 
+        bool write_ws_binary_frame(int socket, const std::string& payload)
+        {
+            return write_ws_frame(socket, 0x2, payload);
+        }
+
         // The viewer is server-push-only, but a browser still sends pings and a
         // close frame (or closes its TCP socket) when a tab disappears. Handles
         // pending client frames, if any have arrived: a ping gets its pong, a
@@ -483,11 +536,12 @@ namespace articulus::viz::net
 
     } // namespace
 
-    HttpWsServer::HttpWsServer(
-        int port, std::string scene_message, std::string frame_message, StaticFileResolver files) :
+    HttpWsServer::HttpWsServer(int port, std::string scene_message, std::string frame_message,
+        StaticFileResolver files, std::string batch_frame_message) :
         port_(port),
         scene_message_(std::move(scene_message)),
         frame_message_(std::move(frame_message)),
+        batch_frame_message_(std::move(batch_frame_message)),
         files_(std::move(files))
     {
         if (port_ < 0 || port_ > 65535) {
@@ -596,6 +650,19 @@ namespace articulus::viz::net
                 ::shutdown(socket, SHUT_RDWR);
             }
         }
+        {
+            std::lock_guard<std::mutex> lock(captures_mutex_);
+            for (auto& [id, pending] : pending_captures_) {
+                std::lock_guard<std::mutex> entry_lock(pending->mutex);
+                if (!pending->done) {
+                    pending->done = true;
+                    pending->result.ok = false;
+                    pending->result.error = "viewer shutting down";
+                    pending->cv.notify_all();
+                }
+            }
+            pending_captures_.clear();
+        }
         for (Worker& worker : workers_) {
             if (worker.thread.joinable()) {
                 worker.thread.join();
@@ -608,10 +675,62 @@ namespace articulus::viz::net
         std::lock_guard<std::mutex> lock(connections_mutex_);
         for (const auto& connection : connections_) {
             std::lock_guard<std::mutex> connection_lock(connection->mutex);
-            connection->pending = message;
-            connection->has_pending = true;
+            connection->pending_text = message;
+            connection->has_pending_text = true;
             connection->cv.notify_all();
         }
+    }
+
+    void HttpWsServer::broadcast_binary(const std::string& message)
+    {
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        for (const auto& connection : connections_) {
+            std::lock_guard<std::mutex> connection_lock(connection->mutex);
+            connection->pending_binary = message;
+            connection->has_pending_binary = true;
+            connection->cv.notify_all();
+        }
+    }
+
+    void HttpWsServer::broadcast_command(const std::string& message)
+    {
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        for (const auto& connection : connections_) {
+            std::lock_guard<std::mutex> connection_lock(connection->mutex);
+            connection->pending_commands.push_back(message);
+            connection->cv.notify_all();
+        }
+    }
+
+    std::string HttpWsServer::send_command(
+        const std::string& message, const std::string& target_token, bool require_loaded)
+    {
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        std::shared_ptr<Connection> chosen;
+        if (!target_token.empty()) {
+            for (const auto& connection : connections_) {
+                if (connection->token == target_token) {
+                    chosen = connection;
+                    break;
+                }
+            }
+        } else {
+            for (auto it = connections_.rbegin(); it != connections_.rend(); ++it) {
+                if (!require_loaded || (*it)->loaded) {
+                    chosen = *it;
+                    break;
+                }
+            }
+        }
+        if (!chosen) {
+            return { };
+        }
+        {
+            std::lock_guard<std::mutex> connection_lock(chosen->mutex);
+            chosen->pending_commands.push_back(message);
+            chosen->cv.notify_all();
+        }
+        return chosen->token;
     }
 
     void HttpWsServer::set_scene_message(std::string message)
@@ -624,6 +743,119 @@ namespace articulus::viz::net
     {
         std::lock_guard<std::mutex> lock(frame_mutex_);
         frame_message_ = std::move(message);
+    }
+
+    void HttpWsServer::set_batch_frame_message(std::string message)
+    {
+        std::lock_guard<std::mutex> lock(frame_mutex_);
+        batch_frame_message_ = std::move(message);
+    }
+
+    void HttpWsServer::set_camera_message(std::string message)
+    {
+        std::lock_guard<std::mutex> lock(frame_mutex_);
+        camera_message_ = std::move(message);
+    }
+
+    std::string HttpWsServer::generate_token() const { return random_token(); }
+
+    void HttpWsServer::register_capture(const std::string& request_id, const std::string& token)
+    {
+        auto entry = std::make_shared<PendingCapture>();
+        entry->token = token;
+        std::lock_guard<std::mutex> lock(captures_mutex_);
+        pending_captures_[request_id] = std::move(entry);
+    }
+
+    std::string HttpWsServer::dispatch_capture_command(const std::string& request_id,
+        const std::string& message, const std::string& target_token, bool require_loaded)
+    {
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        std::shared_ptr<Connection> chosen;
+        if (!target_token.empty()) {
+            for (const auto& connection : connections_) {
+                if (connection->token == target_token) {
+                    chosen = connection;
+                    break;
+                }
+            }
+        } else {
+            for (auto it = connections_.rbegin(); it != connections_.rend(); ++it) {
+                if (!require_loaded || (*it)->loaded) {
+                    chosen = *it;
+                    break;
+                }
+            }
+        }
+        if (!chosen) {
+            return { };
+        }
+        register_capture(request_id, chosen->token);
+        {
+            std::lock_guard<std::mutex> connection_lock(chosen->mutex);
+            chosen->pending_commands.push_back(message);
+            chosen->cv.notify_all();
+        }
+        return chosen->token;
+    }
+
+    CaptureResult HttpWsServer::wait_capture(const std::string& request_id, double timeout_seconds)
+    {
+        std::shared_ptr<PendingCapture> entry;
+        {
+            std::lock_guard<std::mutex> lock(captures_mutex_);
+            const auto it = pending_captures_.find(request_id);
+            if (it == pending_captures_.end()) {
+                return CaptureResult { false, { }, { }, "capture request not found" };
+            }
+            entry = it->second;
+        }
+        const double clamped = std::min(std::max(timeout_seconds, 0.0), 1e9);
+        const auto deadline = std::chrono::steady_clock::now()
+            + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>(clamped));
+
+        CaptureResult result;
+        {
+            std::unique_lock<std::mutex> lock(entry->mutex);
+            if (entry->cv.wait_until(lock, deadline, [&] { return entry->done; })) {
+                result = std::move(entry->result);
+            } else {
+                result.ok = false;
+                result.error = "timed out waiting for browser capture";
+            }
+        }
+        cancel_capture(request_id);
+        return result;
+    }
+
+    void HttpWsServer::cancel_capture(const std::string& request_id)
+    {
+        std::lock_guard<std::mutex> lock(captures_mutex_);
+        pending_captures_.erase(request_id);
+    }
+
+    bool HttpWsServer::has_client(const std::string& token) const
+    {
+        std::lock_guard<std::mutex> lock(connections_mutex_);
+        return std::any_of(connections_.begin(), connections_.end(),
+            [&](const auto& connection) { return connection->token == token; });
+    }
+
+    void HttpWsServer::fail_captures_for_token(const std::string& token, const std::string& reason)
+    {
+        std::lock_guard<std::mutex> lock(captures_mutex_);
+        for (auto& [id, pending] : pending_captures_) {
+            if (pending->token == token) {
+                std::lock_guard<std::mutex> entry_lock(pending->mutex);
+                if (!pending->done) {
+                    pending->done = true;
+                    pending->result.ok = false;
+                    pending->result.error = reason;
+                    pending->cv.notify_all();
+                }
+            }
+        }
     }
 
     int HttpWsServer::connected_clients() const
@@ -782,7 +1014,7 @@ namespace articulus::viz::net
         if (!read_http_headers(client_socket, raw, leftover) || !parse_http_request(raw, request)) {
             return;
         }
-        if (request.method != "GET") {
+        if (request.method != "GET" && request.method != "POST") {
             write_http_error(client_socket, 405, "Method Not Allowed");
             return;
         }
@@ -796,6 +1028,15 @@ namespace articulus::viz::net
         std::string path;
         if (!decode_path(request.path, path)) {
             write_http_error(client_socket, 400, "Bad Request");
+            return;
+        }
+
+        if (request.method == "POST") {
+            if (path.rfind("/capture?", 0) == 0) {
+                serve_capture_upload(client_socket, path, request.headers, leftover);
+            } else {
+                write_http_error(client_socket, 405, "Method Not Allowed");
+            }
             return;
         }
 
@@ -835,6 +1076,81 @@ namespace articulus::viz::net
             return;
         }
         serve_static(client_socket, path);
+    }
+
+    void HttpWsServer::serve_capture_upload(int client_socket, const std::string& path,
+        const std::unordered_map<std::string, std::string>& headers, std::string& leftover)
+    {
+        const std::size_t qpos = path.find('?');
+        const std::string query = qpos == std::string::npos ? std::string { } : path.substr(qpos + 1);
+        const std::string token = query_param(query, "token");
+        const std::string request_id = query_param(query, "id");
+        if (!is_hex_token(token) || !is_hex_token(request_id)) {
+            write_http_error(client_socket, 404, "Not Found");
+            return;
+        }
+
+        const auto cl_it = headers.find("content-length");
+        if (cl_it == headers.end()) {
+            write_http_error(client_socket, 411, "Length Required");
+            return;
+        }
+        std::uint64_t content_length = 0;
+        if (!parse_content_length(cl_it->second, content_length)) {
+            write_http_error(client_socket, 400, "Bad Request");
+            return;
+        }
+        if (content_length > max_capture_bytes) {
+            write_http_error(client_socket, 413, "Payload Too Large");
+            return;
+        }
+
+        std::shared_ptr<PendingCapture> entry;
+        {
+            std::lock_guard<std::mutex> lock(captures_mutex_);
+            const auto it = pending_captures_.find(request_id);
+            if (it == pending_captures_.end() || it->second->token != token) {
+                write_http_error(client_socket, 404, "Not Found");
+                return;
+            }
+            entry = it->second;
+        }
+
+        timeval upload_timeout { capture_upload_timeout_seconds, 0 };
+        ::setsockopt(client_socket, SOL_SOCKET, SO_RCVTIMEO, &upload_timeout, sizeof(upload_timeout));
+
+        std::vector<std::uint8_t> body(static_cast<std::size_t>(content_length));
+        if (content_length > 0
+            && !recv_all(client_socket, leftover, reinterpret_cast<char*>(body.data()),
+                body.size())) {
+            return;
+        }
+
+        std::string content_type;
+        if (const auto ct_it = headers.find("content-type"); ct_it != headers.end()) {
+            content_type = ct_it->second;
+        }
+        std::string error_header;
+        if (const auto err_it = headers.find("x-capture-error"); err_it != headers.end()) {
+            error_header = err_it->second;
+        }
+
+        {
+            std::lock_guard<std::mutex> entry_lock(entry->mutex);
+            if (!entry->done) {
+                entry->done = true;
+                entry->result.content_type = std::move(content_type);
+                if (!error_header.empty()) {
+                    entry->result.ok = false;
+                    entry->result.error = std::move(error_header);
+                } else {
+                    entry->result.ok = true;
+                    entry->result.data = std::move(body);
+                }
+                entry->cv.notify_all();
+            }
+        }
+        write_http_response(client_socket, 200, "OK", "ok", "text/plain; charset=utf-8");
     }
 
     void HttpWsServer::serve_static(int client_socket, const std::string& path)
@@ -878,9 +1194,12 @@ namespace articulus::viz::net
             connections_.push_back(connection);
         }
         const auto remove_connection = [&] {
-            std::lock_guard<std::mutex> lock(connections_mutex_);
-            connections_.erase(std::remove(connections_.begin(), connections_.end(), connection),
-                connections_.end());
+            {
+                std::lock_guard<std::mutex> lock(connections_mutex_);
+                connections_.erase(std::remove(connections_.begin(), connections_.end(), connection),
+                    connections_.end());
+            }
+            fail_captures_for_token(connection->token, "browser tab disconnected");
         };
 
         std::string scene_message;
@@ -898,12 +1217,19 @@ namespace articulus::viz::net
                     + "\"");
         }
         std::string frame_message;
+        std::string batch_frame_message;
+        std::string camera_message;
         {
             std::lock_guard<std::mutex> lock(frame_mutex_);
             frame_message = frame_message_;
+            batch_frame_message = batch_frame_message_;
+            camera_message = camera_message_;
         }
         if (!write_ws_text_frame(client_socket, scene_message)
-            || (!frame_message.empty() && !write_ws_text_frame(client_socket, frame_message))) {
+            || (!frame_message.empty() && !write_ws_text_frame(client_socket, frame_message))
+            || (!batch_frame_message.empty()
+                && !write_ws_binary_frame(client_socket, batch_frame_message))
+            || (!camera_message.empty() && !write_ws_text_frame(client_socket, camera_message))) {
             remove_connection();
             return;
         }
@@ -912,15 +1238,21 @@ namespace articulus::viz::net
             return;
         }
 
-        // No application frames are read back from the browser: our protocol
-        // is server-push-only. Between outgoing frames the client's frames are
-        // served (pings, close) and TCP disconnects observed.
+        // Between outgoing frames the client's frames are served (pings, close)
+        // and TCP disconnects observed.
         while (true) {
-            std::string message;
+            std::deque<std::string> commands;
+            std::string text_message;
+            bool send_text = false;
+            std::string binary_message;
+            bool send_binary = false;
             {
                 std::unique_lock<std::mutex> lock(connection->mutex);
-                if (!connection->cv.wait_for(lock, std::chrono::milliseconds(100),
-                        [&] { return connection->stop || connection->has_pending; })) {
+                if (!connection->cv.wait_for(lock, std::chrono::milliseconds(100), [&] {
+                        return connection->stop || connection->has_pending_text
+                            || connection->has_pending_binary
+                            || !connection->pending_commands.empty();
+                    })) {
                     lock.unlock();
                     if (!service_client_frames(client_socket, leftover)) {
                         break;
@@ -930,12 +1262,36 @@ namespace articulus::viz::net
                 if (connection->stop) {
                     break;
                 }
-                message = std::move(connection->pending);
-                connection->pending.clear();
-                connection->has_pending = false;
+                commands.swap(connection->pending_commands);
+                if (connection->has_pending_text) {
+                    text_message = std::move(connection->pending_text);
+                    connection->pending_text.clear();
+                    connection->has_pending_text = false;
+                    send_text = true;
+                }
+                if (connection->has_pending_binary) {
+                    binary_message = std::move(connection->pending_binary);
+                    connection->pending_binary.clear();
+                    connection->has_pending_binary = false;
+                    send_binary = true;
+                }
             }
-            if (!write_ws_text_frame(client_socket, message)
-                || !service_client_frames(client_socket, leftover)) {
+            bool ok = true;
+            if (send_text && !write_ws_text_frame(client_socket, text_message)) {
+                ok = false;
+            }
+            if (ok && send_binary && !write_ws_binary_frame(client_socket, binary_message)) {
+                ok = false;
+            }
+            if (ok) {
+                for (const std::string& command : commands) {
+                    if (!write_ws_text_frame(client_socket, command)) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if (!ok || !service_client_frames(client_socket, leftover)) {
                 break;
             }
         }

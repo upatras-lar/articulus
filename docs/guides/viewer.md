@@ -93,6 +93,122 @@ gentler start.
   Python each `SceneObject` holds one shape.
 - **A scene of objects only** is valid: `arti.viz.Viewer([], objects=[...])`.
 
+## Instanced batches
+
+When visualizing many copies of the same robot (for example parallel SIMD/CUDA rollouts) or many identical
+primitives, use a GPU-instanced batch. Each mesh is downloaded and parsed once, drawn with
+`THREE.InstancedMesh` in one draw call per sub-mesh, and updated over compact binary WebSocket frames.
+
+=== "Python"
+
+    ```python
+    # Shorthand: N instanced copies of one robot
+    viewer = arti.viz.Viewer(model, "go2.urdf", count=64, poses=grid_poses, port=0)
+    viewer.update_batch(q_batch)                 # (64, nq)
+    viewer.update_batch_poses(body_poses_batch)  # or (64, num_bodies, 4, 4) directly
+
+    # Combined scene with ModelBatch and ObjectBatch
+    robots = arti.viz.ModelBatch(model, "go2.urdf", count=64, poses=grid_poses, colors=tints)
+    boxes = arti.viz.ObjectBatch("markers", kind="box", count=64, size=np.array([0.1, 0.1, 0.1]),
+                                 poses=box_poses, scales=box_scales, colors=box_colors)
+    viewer = arti.viz.Viewer([], model_batches=[robots], object_batches=[boxes], port=0)
+    viewer.apply(arti.viz.Update().model_batch(0, q_batch).object_batch_poses(0, box_poses))
+    ```
+
+=== "C++"
+
+    ```cpp
+    articulus::viz::Viewer viewer(model, visuals, /*batch_size=*/64, grid_poses, options);
+    viewer.update_model_batch(0, q_batch.data()); // 64 * model.nq() doubles, robot-major
+
+    // Or combine ViewerModelBatch and ViewerObjectBatch in a ViewerScene
+    articulus::viz::ViewerScene scene;
+    scene.model_batches.push_back({ "robots", model, visuals, 64, grid_poses, tints });
+    scene.object_batches.push_back({ "markers", { box_shape }, 64, box_poses, box_scales, box_colors });
+    articulus::viz::Viewer batch_viewer(std::move(scene), options);
+    ```
+
+## Screenshots, video recording, and camera
+
+The viewer page includes a bottom-right toolbar to save screenshots (`PNG`/`JPEG`/`WebP`), record videos
+directly from the WebGL canvas (`MediaRecorder` -> `.webm`/`.mp4`), choose resolution/FPS/bitrate, and
+re-fit the camera. Captures read the WebGL canvas directly, so HUD overlays are excluded.
+
+The same capabilities are available programmatically when a browser tab is connected:
+
+=== "Python"
+
+    ```python
+    viewer.set_camera(np.array([4.0, -4.0, 2.8]), np.array([0.0, 0.0, 0.3]), fov=45.0)
+    viewer.save_screenshot("frame.png", width=1280, height=720)
+    png_bytes = viewer.screenshot(width=1280, height=720, format="png")
+
+    viewer.start_recording(width=1280, height=720, fps=30, bitrate=8_000_000)
+    for q_batch in rollout:
+        viewer.update_batch(q_batch)
+        time.sleep(1.0 / 30.0)
+    mime = viewer.save_recording("rollout.webm")  # or video = viewer.stop_recording()
+    ```
+
+=== "C++"
+
+    ```cpp
+    viewer.set_camera({ 4.0, -4.0, 2.8 }, { 0.0, 0.0, 0.3 }, 45.0);
+    articulus::viz::ScreenshotOptions shot;
+    shot.width = 1280;
+    shot.height = 720;
+    viewer.save_screenshot("frame.png", shot);
+
+    articulus::viz::RecordingOptions rec;
+    rec.width = 1280;
+    rec.height = 720;
+    rec.fps = 30;
+    viewer.start_recording(rec);
+    // ... run simulation loop calling viewer.update(...) / viewer.update_model_batch(...) ...
+    std::string mime = viewer.save_recording("rollout.webm");
+    ```
+
+- **No extra dependencies:** recording uses the browser's built-in `captureStream()` and `MediaRecorder`
+  APIs (no FFmpeg or OpenCV required). Pass `mime_type="video/mp4"` to prefer MP4 where the browser
+  supports it; `save_recording()` / `RecordedVideo.mime_type` reports the actual container produced.
+
+### Headless capture (no display required)
+
+To capture screenshots or videos from a script or remote machine without opening a visible browser window,
+connect a headless Chromium tab (for example via Playwright):
+
+```python
+import time
+import numpy as np
+from playwright.sync_api import sync_playwright
+import articulus as arti
+
+viewer = arti.viz.Viewer(model, "go2.urdf", count=16, poses=grid_poses, port=0)
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(
+        headless=True,
+        args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"],
+    )
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    page.goto(viewer.url, wait_until="domcontentloaded")
+    viewer.wait_until_loaded(60.0)
+
+    viewer.set_camera(np.array([5.0, -5.0, 3.5]), np.array([0.0, 0.0, 0.25]), fov=42.0)
+    viewer.update_batch(q_batch)
+    viewer.save_screenshot("grid.png", width=1280, height=720)
+
+    viewer.start_recording(width=1280, height=720, fps=30)
+    for q_step in rollout:
+        viewer.update_batch(q_step)
+        time.sleep(1.0 / 30.0)
+    viewer.save_recording("rollout.webm")
+    browser.close()
+```
+
+On machines with a GPU and display/EGL, you can omit `--use-angle=swiftshader` for hardware-accelerated
+WebGL rendering.
+
 ## Tabs and timing
 
 - **Meshes load once.** A tab shows a progress bar while it loads them. `viewer.wait_until_loaded(timeout)`

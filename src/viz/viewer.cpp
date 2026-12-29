@@ -1,5 +1,6 @@
 #include <articulus/viz/viewer.hpp>
 
+#include <articulus/algorithm/configuration.hpp>
 #include <articulus/algorithm/kinematics.hpp>
 #include <articulus/algorithm/workspace.hpp>
 
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -149,6 +151,24 @@ namespace articulus::viz
             }
         }
 
+        void validate_color(const std::array<double, 4>& color, const char* name)
+        {
+            for (const double component : color) {
+                if (!std::isfinite(component) || component < 0.0 || component > 1.0) {
+                    throw std::invalid_argument(std::string("articulus::viz: ") + name
+                        + " components must be finite and in [0, 1]");
+                }
+            }
+        }
+
+        void validate_scale(const Vec3<double>& scale, const char* name)
+        {
+            if (!finite(scale) || scale.x <= 0.0 || scale.y <= 0.0 || scale.z <= 0.0) {
+                throw std::invalid_argument(
+                    std::string("articulus::viz: ") + name + " must contain finite positive values");
+            }
+        }
+
         void validate_scene(const ViewerScene& scene)
         {
             for (const ViewerModel& model : scene.models) {
@@ -164,6 +184,147 @@ namespace articulus::viz
                 for (const VisualShape& shape : object.shapes) {
                     validate_shape(shape);
                 }
+            }
+            for (const ViewerModelBatch& batch : scene.model_batches) {
+                if (batch.count == 0) {
+                    throw std::invalid_argument(
+                        "articulus::viz: model batch count must be positive");
+                }
+                if (!batch.poses.empty() && batch.poses.size() != batch.count) {
+                    throw std::invalid_argument(
+                        "articulus::viz: model batch pose count must match batch count");
+                }
+                for (const SE3<double>& pose : batch.poses) {
+                    validate_pose(pose, "model batch instance pose");
+                }
+                if (!batch.colors.empty() && batch.colors.size() != batch.count) {
+                    throw std::invalid_argument(
+                        "articulus::viz: model batch color count must match batch count");
+                }
+                for (const auto& color : batch.colors) {
+                    validate_color(color, "model batch color");
+                }
+                for (const BodyVisuals& body : batch.visuals) {
+                    for (const VisualShape& shape : body.shapes) {
+                        validate_shape(shape);
+                    }
+                }
+            }
+            for (const ViewerObjectBatch& batch : scene.object_batches) {
+                if (batch.count == 0) {
+                    throw std::invalid_argument(
+                        "articulus::viz: object batch count must be positive");
+                }
+                if (!batch.poses.empty() && batch.poses.size() != batch.count) {
+                    throw std::invalid_argument(
+                        "articulus::viz: object batch pose count must match batch count");
+                }
+                for (const SE3<double>& pose : batch.poses) {
+                    validate_pose(pose, "object batch pose");
+                }
+                if (!batch.scales.empty() && batch.scales.size() != batch.count) {
+                    throw std::invalid_argument(
+                        "articulus::viz: object batch scale count must match batch count");
+                }
+                for (const Vec3<double>& scale : batch.scales) {
+                    validate_scale(scale, "object batch scale");
+                }
+                if (!batch.colors.empty() && batch.colors.size() != batch.count) {
+                    throw std::invalid_argument(
+                        "articulus::viz: object batch color count must match batch count");
+                }
+                for (const auto& color : batch.colors) {
+                    validate_color(color, "object batch color");
+                }
+                for (const VisualShape& shape : batch.shapes) {
+                    validate_shape(shape);
+                }
+            }
+        }
+
+        void append_u32_le(std::string& out, std::uint32_t value)
+        {
+            const char bytes[4] = {
+                static_cast<char>(value & 0xFFu),
+                static_cast<char>((value >> 8) & 0xFFu),
+                static_cast<char>((value >> 16) & 0xFFu),
+                static_cast<char>((value >> 24) & 0xFFu),
+            };
+            out.append(bytes, 4);
+        }
+
+        void append_f32_le(std::string& out, float value)
+        {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &value, sizeof(bits));
+            append_u32_le(out, bits);
+        }
+
+        void append_pose_f32(std::string& out, const SE3<double>& pose)
+        {
+            const Quaternion<double> q = pose.rotation.quaternion();
+            append_f32_le(out, static_cast<float>(pose.translation.x));
+            append_f32_le(out, static_cast<float>(pose.translation.y));
+            append_f32_le(out, static_cast<float>(pose.translation.z));
+            append_f32_le(out, static_cast<float>(q.x));
+            append_f32_le(out, static_cast<float>(q.y));
+            append_f32_le(out, static_cast<float>(q.z));
+            append_f32_le(out, static_cast<float>(q.w));
+        }
+
+        std::string to_lower_copy(std::string text)
+        {
+            std::transform(text.begin(), text.end(), text.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return text;
+        }
+
+        std::string normalize_image_format(const std::string& format)
+        {
+            const std::string lowered = to_lower_copy(format);
+            if (lowered == "png" || lowered == "image/png") {
+                return "png";
+            }
+            if (lowered == "jpg" || lowered == "jpeg" || lowered == "image/jpeg") {
+                return "jpeg";
+            }
+            if (lowered == "webp" || lowered == "image/webp") {
+                return "webp";
+            }
+            throw std::invalid_argument(
+                "articulus::viz: screenshot format must be 'png', 'jpeg', or 'webp'");
+        }
+
+        std::string infer_image_format(const std::string& output_path)
+        {
+            const std::string ext = to_lower_copy(fs::path(output_path).extension().string());
+            if (ext == ".jpg" || ext == ".jpeg") {
+                return "jpeg";
+            }
+            if (ext == ".webp") {
+                return "webp";
+            }
+            return "png";
+        }
+
+        void write_binary_file(
+            const std::string& output_path, const std::vector<std::uint8_t>& data)
+        {
+            if (output_path.empty()) {
+                throw std::invalid_argument("articulus::viz: output path must not be empty");
+            }
+            std::ofstream out(output_path, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                throw std::runtime_error(
+                    "articulus::viz: could not open output file '" + output_path + "'");
+            }
+            if (!data.empty()) {
+                out.write(reinterpret_cast<const char*>(data.data()),
+                    static_cast<std::streamsize>(data.size()));
+            }
+            if (!out) {
+                throw std::runtime_error(
+                    "articulus::viz: failed while writing output file '" + output_path + "'");
             }
         }
 
@@ -349,19 +510,70 @@ namespace articulus::viz
             { }
         };
 
+        struct ModelBatchState
+        {
+            ViewerModelBatch scene;
+            std::unique_ptr<Workspace<double>> workspace;
+            std::vector<SE3<double>> pose_buffer; // count * num_bodies, robot-major
+
+            explicit ModelBatchState(ViewerModelBatch value) :
+                scene(std::move(value)),
+                workspace(std::make_unique<Workspace<double>>(scene.model)),
+                pose_buffer(scene.count * static_cast<std::size_t>(scene.model.num_bodies()),
+                    SE3<double>::identity())
+            {
+                if (scene.poses.empty()) {
+                    scene.poses.assign(scene.count, SE3<double>::identity());
+                }
+                const std::size_t nb = static_cast<std::size_t>(scene.model.num_bodies());
+                if (nb > 0) {
+                    std::vector<double> q0(static_cast<std::size_t>(scene.model.nq()), 0.0);
+                    neutral(scene.model, q0.data());
+                    std::vector<SE3<double>> neutral_poses(nb, SE3<double>::identity());
+                    forward_kinematics(scene.model, *workspace, q0.data(), neutral_poses.data());
+                    for (std::size_t i = 0; i < scene.count; ++i) {
+                        std::copy(neutral_poses.begin(), neutral_poses.end(),
+                            pose_buffer.begin() + static_cast<std::ptrdiff_t>(i * nb));
+                    }
+                }
+            }
+        };
+
+        struct ObjectBatchState
+        {
+            ViewerObjectBatch scene;
+
+            explicit ObjectBatchState(ViewerObjectBatch value) : scene(std::move(value))
+            {
+                if (scene.poses.empty()) {
+                    scene.poses.assign(scene.count, SE3<double>::identity());
+                }
+            }
+        };
+
         std::vector<std::unique_ptr<ModelState>> models;
         std::vector<ViewerObject> objects;
+        std::vector<std::unique_ptr<ModelBatchState>> model_batches;
+        std::vector<ObjectBatchState> object_batches;
         MeshRoot mesh_root;
         mutable std::mutex state_mutex;
+        mutable std::mutex capture_mutex;
+        bool recording_active { false };
+        std::string recording_token;
+        std::string recording_id;
         net::HttpWsServer server;
 
         Impl(ViewerScene scene, const ViewerOptions& options) :
             models(make_model_states(std::move(scene.models))),
             objects(std::move(scene.objects)),
-            mesh_root(compute_mesh_root(models, objects)),
-            server(options.port, build_scene_message(models, objects, mesh_root),
+            model_batches(make_model_batch_states(std::move(scene.model_batches))),
+            object_batches(make_object_batch_states(std::move(scene.object_batches))),
+            mesh_root(compute_mesh_root(models, objects, model_batches, object_batches)),
+            server(options.port,
+                build_scene_message(models, objects, model_batches, object_batches, mesh_root),
                 build_frame_message(models, objects),
-                build_file_resolver(mesh_root, options.frontend_path))
+                build_file_resolver(mesh_root, options.frontend_path),
+                build_batch_frame_message(model_batches, object_batches))
         { }
 
         static std::vector<std::unique_ptr<ModelState>> make_model_states(
@@ -371,6 +583,28 @@ namespace articulus::viz
             result.reserve(values.size());
             for (ViewerModel& value : values) {
                 result.push_back(std::make_unique<ModelState>(std::move(value)));
+            }
+            return result;
+        }
+
+        static std::vector<std::unique_ptr<ModelBatchState>> make_model_batch_states(
+            std::vector<ViewerModelBatch> values)
+        {
+            std::vector<std::unique_ptr<ModelBatchState>> result;
+            result.reserve(values.size());
+            for (ViewerModelBatch& value : values) {
+                result.push_back(std::make_unique<ModelBatchState>(std::move(value)));
+            }
+            return result;
+        }
+
+        static std::vector<ObjectBatchState> make_object_batch_states(
+            std::vector<ViewerObjectBatch> values)
+        {
+            std::vector<ObjectBatchState> result;
+            result.reserve(values.size());
+            for (ViewerObjectBatch& value : values) {
+                result.emplace_back(std::move(value));
             }
             return result;
         }
@@ -389,7 +623,9 @@ namespace articulus::viz
         }
 
         static MeshRoot compute_mesh_root(const std::vector<std::unique_ptr<ModelState>>& models,
-            const std::vector<ViewerObject>& objects)
+            const std::vector<ViewerObject>& objects,
+            const std::vector<std::unique_ptr<ModelBatchState>>& model_batches,
+            const std::vector<ObjectBatchState>& object_batches)
         {
             // Real robot description packages commonly split meshes across
             // several subdirectories (e.g. talos_description/meshes/{arm,
@@ -447,6 +683,14 @@ namespace articulus::viz
             }
             for (const ViewerObject& object : objects) {
                 visit(object.shapes);
+            }
+            for (const auto& batch : model_batches) {
+                for (const BodyVisuals& body : batch->scene.visuals) {
+                    visit(body.shapes);
+                }
+            }
+            for (const ObjectBatchState& batch : object_batches) {
+                visit(batch.scene.shapes);
             }
             return { root.value_or(fs::current_path()), std::move(asset_roots) };
         }
@@ -620,7 +864,9 @@ namespace articulus::viz
 
         static std::string build_scene_message(
             const std::vector<std::unique_ptr<ModelState>>& models,
-            const std::vector<ViewerObject>& objects, const MeshRoot& mesh_root)
+            const std::vector<ViewerObject>& objects,
+            const std::vector<std::unique_ptr<ModelBatchState>>& model_batches,
+            const std::vector<ObjectBatchState>& object_batches, const MeshRoot& mesh_root)
         {
             std::string out = "{\"type\":\"scene\",\"models\":[";
             for (std::size_t model_index = 0; model_index < models.size(); ++model_index) {
@@ -668,7 +914,154 @@ namespace articulus::viz
                 append_shapes(out, object.shapes, mesh_root.root);
                 out.push_back('}');
             }
-            out += "]}";
+            out.push_back(']');
+            if (!model_batches.empty()) {
+                out += ",\"modelBatches\":[";
+                for (std::size_t batch_index = 0; batch_index < model_batches.size();
+                    ++batch_index) {
+                    if (batch_index > 0) {
+                        out.push_back(',');
+                    }
+                    const ModelBatchState& batch = *model_batches[batch_index];
+                    std::unordered_map<int, const BodyVisuals*> by_body;
+                    for (const BodyVisuals& body : batch.scene.visuals) {
+                        by_body[body.body] = &body;
+                    }
+                    out += "{\"index\":";
+                    out += std::to_string(batch_index);
+                    out += ",\"name\":";
+                    json_append_escaped(out,
+                        batch.scene.name.empty() ? "model_batch" + std::to_string(batch_index)
+                                                 : batch.scene.name);
+                    out += ",\"count\":";
+                    out += std::to_string(batch.scene.count);
+                    out += ",\"bodies\":[";
+                    for (int body = 0; body < batch.scene.model.num_bodies(); ++body) {
+                        if (body > 0) {
+                            out.push_back(',');
+                        }
+                        const auto it = by_body.find(body);
+                        append_body(
+                            out, body, it == by_body.end() ? nullptr : it->second, mesh_root.root);
+                    }
+                    out += "]}";
+                }
+                out.push_back(']');
+            }
+            if (!object_batches.empty()) {
+                out += ",\"objectBatches\":[";
+                for (std::size_t batch_index = 0; batch_index < object_batches.size();
+                    ++batch_index) {
+                    if (batch_index > 0) {
+                        out.push_back(',');
+                    }
+                    const ObjectBatchState& batch = object_batches[batch_index];
+                    out += "{\"index\":";
+                    out += std::to_string(batch_index);
+                    out += ",\"name\":";
+                    json_append_escaped(out,
+                        batch.scene.name.empty() ? "object_batch" + std::to_string(batch_index)
+                                                 : batch.scene.name);
+                    out += ",\"count\":";
+                    out += std::to_string(batch.scene.count);
+                    out += ",\"shapes\":";
+                    append_shapes(out, batch.scene.shapes, mesh_root.root);
+                    out.push_back('}');
+                }
+                out.push_back(']');
+            }
+            out.push_back('}');
+            return out;
+        }
+
+        static std::string build_batch_frame_message(
+            const std::vector<std::unique_ptr<ModelBatchState>>& model_batches,
+            const std::vector<ObjectBatchState>& object_batches)
+        {
+            if (model_batches.empty() && object_batches.empty()) {
+                return { };
+            }
+            std::size_t total_bytes = 16;
+            for (const auto& batch_ptr : model_batches) {
+                const auto& batch = *batch_ptr;
+                const std::size_t nb = static_cast<std::size_t>(batch.scene.model.num_bodies());
+                total_bytes += 16 + batch.scene.count * nb * 7 * 4;
+                if (!batch.scene.colors.empty()) {
+                    total_bytes += batch.scene.count * 4 * 4;
+                }
+            }
+            for (const auto& batch : object_batches) {
+                total_bytes += 16 + batch.scene.count * 7 * 4;
+                if (!batch.scene.scales.empty()) {
+                    total_bytes += batch.scene.count * 3 * 4;
+                }
+                if (!batch.scene.colors.empty()) {
+                    total_bytes += batch.scene.count * 4 * 4;
+                }
+            }
+
+            std::string out;
+            out.reserve(total_bytes);
+            out.append("ARTI", 4);
+            append_u32_le(out, 1u);
+            append_u32_le(out, static_cast<std::uint32_t>(model_batches.size()));
+            append_u32_le(out, static_cast<std::uint32_t>(object_batches.size()));
+
+            for (std::size_t batch_index = 0; batch_index < model_batches.size(); ++batch_index) {
+                const ModelBatchState& batch = *model_batches[batch_index];
+                const std::size_t count = batch.scene.count;
+                const std::size_t nb = static_cast<std::size_t>(batch.scene.model.num_bodies());
+                const bool has_colors = !batch.scene.colors.empty();
+                append_u32_le(out, static_cast<std::uint32_t>(batch_index));
+                append_u32_le(out, static_cast<std::uint32_t>(count));
+                append_u32_le(out, static_cast<std::uint32_t>(nb));
+                append_u32_le(out, has_colors ? 1u : 0u);
+                for (std::size_t i = 0; i < count; ++i) {
+                    const SE3<double>& base = batch.scene.poses[i];
+                    const std::size_t row = i * nb;
+                    for (std::size_t b = 0; b < nb; ++b) {
+                        append_pose_f32(out, base * batch.pose_buffer[row + b]);
+                    }
+                }
+                if (has_colors) {
+                    for (const auto& color : batch.scene.colors) {
+                        append_f32_le(out, static_cast<float>(color[0]));
+                        append_f32_le(out, static_cast<float>(color[1]));
+                        append_f32_le(out, static_cast<float>(color[2]));
+                        append_f32_le(out, static_cast<float>(color[3]));
+                    }
+                }
+            }
+
+            for (std::size_t batch_index = 0; batch_index < object_batches.size(); ++batch_index) {
+                const ObjectBatchState& batch = object_batches[batch_index];
+                const std::size_t count = batch.scene.count;
+                const bool has_colors = !batch.scene.colors.empty();
+                const bool has_scales = !batch.scene.scales.empty();
+                const std::uint32_t flags = (has_colors ? 1u : 0u) | (has_scales ? 2u : 0u);
+                append_u32_le(out, static_cast<std::uint32_t>(batch_index));
+                append_u32_le(out, static_cast<std::uint32_t>(count));
+                append_u32_le(out, flags);
+                append_u32_le(out, 0u);
+                for (const SE3<double>& pose : batch.scene.poses) {
+                    append_pose_f32(out, pose);
+                }
+                if (has_scales) {
+                    for (const Vec3<double>& scale : batch.scene.scales) {
+                        append_f32_le(out, static_cast<float>(scale.x));
+                        append_f32_le(out, static_cast<float>(scale.y));
+                        append_f32_le(out, static_cast<float>(scale.z));
+                    }
+                }
+                if (has_colors) {
+                    for (const auto& color : batch.scene.colors) {
+                        append_f32_le(out, static_cast<float>(color[0]));
+                        append_f32_le(out, static_cast<float>(color[1]));
+                        append_f32_le(out, static_cast<float>(color[2]));
+                        append_f32_le(out, static_cast<float>(color[3]));
+                    }
+                }
+            }
             return out;
         }
 
@@ -712,6 +1105,11 @@ namespace articulus::viz
 
         std::string frame_message() const { return build_frame_message(models, objects); }
 
+        std::string batch_frame_message() const
+        {
+            return build_batch_frame_message(model_batches, object_batches);
+        }
+
         void publish_frame_locked()
         {
             for (const auto& model : models) {
@@ -729,11 +1127,39 @@ namespace articulus::viz
                 server.broadcast(message);
             }
         }
+
+        void publish_batch_frame_locked()
+        {
+            const std::string message = batch_frame_message();
+            server.set_batch_frame_message(message);
+            if (!message.empty() && server.connected_clients() > 0) {
+                server.broadcast_binary(message);
+            }
+        }
     };
 
     Viewer::Viewer(
         const Model<double>& model, std::vector<BodyVisuals> visuals, ViewerOptions options) :
-        Viewer(ViewerScene { { ViewerModel { "model", model, std::move(visuals) } }, { } }, options)
+        Viewer(ViewerScene { { ViewerModel { "model", model, std::move(visuals) } }, { }, { },
+                   { } },
+            options)
+    { }
+
+    Viewer::Viewer(const Model<double>& model, std::vector<BodyVisuals> visuals,
+        std::size_t batch_size, std::vector<SE3<double>> instance_poses, ViewerOptions options) :
+        Viewer(
+            [&] {
+                ViewerScene scene;
+                ViewerModelBatch batch;
+                batch.name = "model_batch";
+                batch.model = model;
+                batch.visuals = std::move(visuals);
+                batch.count = batch_size;
+                batch.poses = std::move(instance_poses);
+                scene.model_batches.push_back(std::move(batch));
+                return scene;
+            }(),
+            options)
     { }
 
     Viewer::Viewer(ViewerScene scene, ViewerOptions options)
@@ -842,6 +1268,149 @@ namespace articulus::viz
         impl_->publish_frame_locked();
     }
 
+    void Viewer::update_model_batch(std::size_t batch, const double* q)
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        if (batch >= impl_->model_batches.size()) {
+            throw std::out_of_range("articulus::viz::Viewer: model batch index out of range");
+        }
+        auto& state = *impl_->model_batches[batch];
+        const std::size_t nq = static_cast<std::size_t>(state.scene.model.nq());
+        const std::size_t nb = static_cast<std::size_t>(state.scene.model.num_bodies());
+        if (q == nullptr && nq > 0) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: configuration pointer must not be null");
+        }
+        std::vector<SE3<double>> next_poses(state.scene.count * nb);
+        for (std::size_t i = 0; i < state.scene.count; ++i) {
+            forward_kinematics(state.scene.model, *state.workspace, q + i * nq,
+                next_poses.data() + i * nb);
+        }
+        for (const SE3<double>& pose : next_poses) {
+            validate_pose(pose, "body pose");
+        }
+        state.pose_buffer = std::move(next_poses);
+        impl_->publish_batch_frame_locked();
+    }
+
+    void Viewer::update_model_batch_poses(
+        std::size_t batch, const std::vector<SE3<double>>& body_poses)
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        if (batch >= impl_->model_batches.size()) {
+            throw std::out_of_range("articulus::viz::Viewer: model batch index out of range");
+        }
+        auto& state = *impl_->model_batches[batch];
+        const std::size_t expected
+            = state.scene.count * static_cast<std::size_t>(state.scene.model.num_bodies());
+        if (body_poses.size() != expected) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: model batch body pose count does not match count * "
+                "num_bodies");
+        }
+        for (const SE3<double>& pose : body_poses) {
+            validate_pose(pose, "body pose");
+        }
+        state.pose_buffer = body_poses;
+        impl_->publish_batch_frame_locked();
+    }
+
+    void Viewer::update_model_batch_instance_poses(
+        std::size_t batch, const std::vector<SE3<double>>& instance_poses)
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        if (batch >= impl_->model_batches.size()) {
+            throw std::out_of_range("articulus::viz::Viewer: model batch index out of range");
+        }
+        auto& state = *impl_->model_batches[batch];
+        if (instance_poses.size() != state.scene.count) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: model batch instance pose count does not match batch "
+                "count");
+        }
+        for (const SE3<double>& pose : instance_poses) {
+            validate_pose(pose, "model batch instance pose");
+        }
+        state.scene.poses = instance_poses;
+        impl_->publish_batch_frame_locked();
+    }
+
+    void Viewer::update_model_batch_colors(
+        std::size_t batch, const std::vector<std::array<double, 4>>& colors)
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        if (batch >= impl_->model_batches.size()) {
+            throw std::out_of_range("articulus::viz::Viewer: model batch index out of range");
+        }
+        auto& state = *impl_->model_batches[batch];
+        if (!colors.empty() && colors.size() != state.scene.count) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: model batch color count does not match batch count");
+        }
+        for (const auto& color : colors) {
+            validate_color(color, "model batch color");
+        }
+        state.scene.colors = colors;
+        impl_->publish_batch_frame_locked();
+    }
+
+    void Viewer::update_object_batch_poses(
+        std::size_t batch, const std::vector<SE3<double>>& poses)
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        if (batch >= impl_->object_batches.size()) {
+            throw std::out_of_range("articulus::viz::Viewer: object batch index out of range");
+        }
+        auto& state = impl_->object_batches[batch];
+        if (poses.size() != state.scene.count) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: object batch pose count does not match batch count");
+        }
+        for (const SE3<double>& pose : poses) {
+            validate_pose(pose, "object batch pose");
+        }
+        state.scene.poses = poses;
+        impl_->publish_batch_frame_locked();
+    }
+
+    void Viewer::update_object_batch_scales(
+        std::size_t batch, const std::vector<Vec3<double>>& scales)
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        if (batch >= impl_->object_batches.size()) {
+            throw std::out_of_range("articulus::viz::Viewer: object batch index out of range");
+        }
+        auto& state = impl_->object_batches[batch];
+        if (!scales.empty() && scales.size() != state.scene.count) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: object batch scale count does not match batch count");
+        }
+        for (const Vec3<double>& scale : scales) {
+            validate_scale(scale, "object batch scale");
+        }
+        state.scene.scales = scales;
+        impl_->publish_batch_frame_locked();
+    }
+
+    void Viewer::update_object_batch_colors(
+        std::size_t batch, const std::vector<std::array<double, 4>>& colors)
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        if (batch >= impl_->object_batches.size()) {
+            throw std::out_of_range("articulus::viz::Viewer: object batch index out of range");
+        }
+        auto& state = impl_->object_batches[batch];
+        if (!colors.empty() && colors.size() != state.scene.count) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: object batch color count does not match batch count");
+        }
+        for (const auto& color : colors) {
+            validate_color(color, "object batch color");
+        }
+        state.scene.colors = colors;
+        impl_->publish_batch_frame_locked();
+    }
+
     Viewer::Update& Viewer::Update::model(std::size_t model, std::vector<double> q)
     {
         configurations_.push_back({ model, std::move(q) });
@@ -864,6 +1433,54 @@ namespace articulus::viz
     Viewer::Update& Viewer::Update::object_pose(std::size_t object, const SE3<double>& pose)
     {
         object_poses_.push_back({ object, pose });
+        return *this;
+    }
+
+    Viewer::Update& Viewer::Update::model_batch(std::size_t batch, std::vector<double> q)
+    {
+        model_batch_configurations_.push_back({ batch, std::move(q) });
+        return *this;
+    }
+
+    Viewer::Update& Viewer::Update::model_batch_poses(
+        std::size_t batch, std::vector<SE3<double>> body_poses)
+    {
+        model_batch_body_poses_.push_back({ batch, std::move(body_poses) });
+        return *this;
+    }
+
+    Viewer::Update& Viewer::Update::model_batch_instance_poses(
+        std::size_t batch, std::vector<SE3<double>> instance_poses)
+    {
+        model_batch_instance_poses_.push_back({ batch, std::move(instance_poses) });
+        return *this;
+    }
+
+    Viewer::Update& Viewer::Update::model_batch_colors(
+        std::size_t batch, std::vector<std::array<double, 4>> colors)
+    {
+        model_batch_colors_.push_back({ batch, std::move(colors) });
+        return *this;
+    }
+
+    Viewer::Update& Viewer::Update::object_batch_poses(
+        std::size_t batch, std::vector<SE3<double>> poses)
+    {
+        object_batch_poses_.push_back({ batch, std::move(poses) });
+        return *this;
+    }
+
+    Viewer::Update& Viewer::Update::object_batch_scales(
+        std::size_t batch, std::vector<Vec3<double>> scales)
+    {
+        object_batch_scales_.push_back({ batch, std::move(scales) });
+        return *this;
+    }
+
+    Viewer::Update& Viewer::Update::object_batch_colors(
+        std::size_t batch, std::vector<std::array<double, 4>> colors)
+    {
+        object_batch_colors_.push_back({ batch, std::move(colors) });
         return *this;
     }
 
@@ -915,6 +1532,117 @@ namespace articulus::viz
             validate_pose(entry.pose, "object pose");
         }
 
+        std::vector<std::vector<SE3<double>>> staged_batch_poses;
+        staged_batch_poses.reserve(update.model_batch_configurations_.size());
+        for (const Update::Configuration& entry : update.model_batch_configurations_) {
+            if (entry.model >= impl_->model_batches.size()) {
+                throw std::out_of_range("articulus::viz::Viewer: model batch index out of range");
+            }
+            auto& state = *impl_->model_batches[entry.model];
+            const std::size_t nq = static_cast<std::size_t>(state.scene.model.nq());
+            const std::size_t nb = static_cast<std::size_t>(state.scene.model.num_bodies());
+            if (entry.q.size() != state.scene.count * nq) {
+                throw std::invalid_argument(
+                    "articulus::viz::Viewer: model batch configuration size does not match count "
+                    "* nq");
+            }
+            std::vector<SE3<double>> poses(state.scene.count * nb);
+            for (std::size_t i = 0; i < state.scene.count; ++i) {
+                forward_kinematics(state.scene.model, *state.workspace, entry.q.data() + i * nq,
+                    poses.data() + i * nb);
+            }
+            for (const SE3<double>& pose : poses) {
+                validate_pose(pose, "body pose");
+            }
+            staged_batch_poses.push_back(std::move(poses));
+        }
+        for (const Update::BodyPoses& entry : update.model_batch_body_poses_) {
+            if (entry.model >= impl_->model_batches.size()) {
+                throw std::out_of_range("articulus::viz::Viewer: model batch index out of range");
+            }
+            const auto& state = *impl_->model_batches[entry.model];
+            if (entry.body_poses.size() != state.pose_buffer.size()) {
+                throw std::invalid_argument(
+                    "articulus::viz::Viewer: model batch body pose count does not match count * "
+                    "num_bodies");
+            }
+            for (const SE3<double>& pose : entry.body_poses) {
+                validate_pose(pose, "body pose");
+            }
+        }
+        for (const Update::IndexedPoses& entry : update.model_batch_instance_poses_) {
+            if (entry.index >= impl_->model_batches.size()) {
+                throw std::out_of_range("articulus::viz::Viewer: model batch index out of range");
+            }
+            if (entry.poses.size() != impl_->model_batches[entry.index]->scene.count) {
+                throw std::invalid_argument(
+                    "articulus::viz::Viewer: model batch instance pose count does not match batch "
+                    "count");
+            }
+            for (const SE3<double>& pose : entry.poses) {
+                validate_pose(pose, "model batch instance pose");
+            }
+        }
+        for (const Update::IndexedColors& entry : update.model_batch_colors_) {
+            if (entry.index >= impl_->model_batches.size()) {
+                throw std::out_of_range("articulus::viz::Viewer: model batch index out of range");
+            }
+            if (!entry.colors.empty()
+                && entry.colors.size() != impl_->model_batches[entry.index]->scene.count) {
+                throw std::invalid_argument(
+                    "articulus::viz::Viewer: model batch color count does not match batch count");
+            }
+            for (const auto& color : entry.colors) {
+                validate_color(color, "model batch color");
+            }
+        }
+        for (const Update::IndexedPoses& entry : update.object_batch_poses_) {
+            if (entry.index >= impl_->object_batches.size()) {
+                throw std::out_of_range("articulus::viz::Viewer: object batch index out of range");
+            }
+            if (entry.poses.size() != impl_->object_batches[entry.index].scene.count) {
+                throw std::invalid_argument(
+                    "articulus::viz::Viewer: object batch pose count does not match batch count");
+            }
+            for (const SE3<double>& pose : entry.poses) {
+                validate_pose(pose, "object batch pose");
+            }
+        }
+        for (const Update::IndexedScales& entry : update.object_batch_scales_) {
+            if (entry.index >= impl_->object_batches.size()) {
+                throw std::out_of_range("articulus::viz::Viewer: object batch index out of range");
+            }
+            if (!entry.scales.empty()
+                && entry.scales.size() != impl_->object_batches[entry.index].scene.count) {
+                throw std::invalid_argument(
+                    "articulus::viz::Viewer: object batch scale count does not match batch count");
+            }
+            for (const Vec3<double>& scale : entry.scales) {
+                validate_scale(scale, "object batch scale");
+            }
+        }
+        for (const Update::IndexedColors& entry : update.object_batch_colors_) {
+            if (entry.index >= impl_->object_batches.size()) {
+                throw std::out_of_range("articulus::viz::Viewer: object batch index out of range");
+            }
+            if (!entry.colors.empty()
+                && entry.colors.size() != impl_->object_batches[entry.index].scene.count) {
+                throw std::invalid_argument(
+                    "articulus::viz::Viewer: object batch color count does not match batch count");
+            }
+            for (const auto& color : entry.colors) {
+                validate_color(color, "object batch color");
+            }
+        }
+
+        const bool has_text_updates = !update.configurations_.empty() || !update.body_poses_.empty()
+            || !update.model_poses_.empty() || !update.object_poses_.empty();
+        const bool has_batch_updates = !update.model_batch_configurations_.empty()
+            || !update.model_batch_body_poses_.empty()
+            || !update.model_batch_instance_poses_.empty() || !update.model_batch_colors_.empty()
+            || !update.object_batch_poses_.empty() || !update.object_batch_scales_.empty()
+            || !update.object_batch_colors_.empty();
+
         for (std::size_t i = 0; i < update.configurations_.size(); ++i) {
             impl_->models[update.configurations_[i].model]->pose_buffer
                 = std::move(staged_poses[i]);
@@ -928,7 +1656,267 @@ namespace articulus::viz
         for (const Update::IndexedPose& entry : update.object_poses_) {
             impl_->objects[entry.index].pose = entry.pose;
         }
-        impl_->publish_frame_locked();
+
+        for (std::size_t i = 0; i < update.model_batch_configurations_.size(); ++i) {
+            impl_->model_batches[update.model_batch_configurations_[i].model]->pose_buffer
+                = std::move(staged_batch_poses[i]);
+        }
+        for (const Update::BodyPoses& entry : update.model_batch_body_poses_) {
+            impl_->model_batches[entry.model]->pose_buffer = entry.body_poses;
+        }
+        for (const Update::IndexedPoses& entry : update.model_batch_instance_poses_) {
+            impl_->model_batches[entry.index]->scene.poses = entry.poses;
+        }
+        for (const Update::IndexedColors& entry : update.model_batch_colors_) {
+            impl_->model_batches[entry.index]->scene.colors = entry.colors;
+        }
+        for (const Update::IndexedPoses& entry : update.object_batch_poses_) {
+            impl_->object_batches[entry.index].scene.poses = entry.poses;
+        }
+        for (const Update::IndexedScales& entry : update.object_batch_scales_) {
+            impl_->object_batches[entry.index].scene.scales = entry.scales;
+        }
+        for (const Update::IndexedColors& entry : update.object_batch_colors_) {
+            impl_->object_batches[entry.index].scene.colors = entry.colors;
+        }
+
+        if (has_text_updates || !has_batch_updates) {
+            impl_->publish_frame_locked();
+        }
+        if (has_batch_updates) {
+            impl_->publish_batch_frame_locked();
+        }
+    }
+
+    void Viewer::set_camera(
+        const Vec3<double>& position, const Vec3<double>& target, double fov_degrees)
+    {
+        if (!finite(position) || !finite(target)) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: camera position and target must be finite");
+        }
+        if (!std::isfinite(fov_degrees) || fov_degrees <= 0.0 || fov_degrees >= 180.0) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: camera fov_degrees must be finite and in (0, 180)");
+        }
+        std::string msg = "{\"type\":\"camera\",\"position\":[";
+        json_append_number(msg, position.x);
+        msg.push_back(',');
+        json_append_number(msg, position.y);
+        msg.push_back(',');
+        json_append_number(msg, position.z);
+        msg += "],\"target\":[";
+        json_append_number(msg, target.x);
+        msg.push_back(',');
+        json_append_number(msg, target.y);
+        msg.push_back(',');
+        json_append_number(msg, target.z);
+        msg += "],\"fov\":";
+        json_append_number(msg, fov_degrees);
+        msg.push_back('}');
+        impl_->server.set_camera_message(msg);
+        impl_->server.broadcast_command(msg);
+    }
+
+    void Viewer::reset_camera()
+    {
+        impl_->server.set_camera_message({ });
+        impl_->server.broadcast_command("{\"type\":\"command\",\"command\":\"reset_camera\"}");
+    }
+
+    std::vector<std::uint8_t> Viewer::screenshot(const ScreenshotOptions& options)
+    {
+        if (options.width < 0 || options.height < 0 || (options.width == 0) != (options.height == 0)) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: screenshot width and height must both be zero or both be "
+                "positive");
+        }
+        if (!std::isfinite(options.quality) || options.quality <= 0.0 || options.quality > 1.0) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: screenshot quality must be finite and in (0, 1]");
+        }
+        if (!std::isfinite(options.timeout_seconds) || options.timeout_seconds < 0.0) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: timeout_seconds must be finite and non-negative");
+        }
+        const std::string format = normalize_image_format(
+            options.format.empty() ? std::string("png") : options.format);
+        const std::string request_id = impl_->server.generate_token();
+
+        std::string cmd = "{\"type\":\"command\",\"command\":\"screenshot\",\"id\":";
+        json_append_escaped(cmd, request_id);
+        cmd += ",\"width\":";
+        cmd += std::to_string(options.width);
+        cmd += ",\"height\":";
+        cmd += std::to_string(options.height);
+        cmd += ",\"format\":";
+        json_append_escaped(cmd, format);
+        cmd += ",\"quality\":";
+        json_append_number(cmd, options.quality);
+        cmd.push_back('}');
+
+        std::string token = impl_->server.dispatch_capture_command(request_id, cmd, { }, true);
+        if (token.empty()) {
+            token = impl_->server.dispatch_capture_command(request_id, cmd, { }, false);
+        }
+        if (token.empty()) {
+            throw std::runtime_error(
+                "articulus::viz::Viewer: no browser client connected to capture screenshot");
+        }
+        net::CaptureResult result = impl_->server.wait_capture(request_id, options.timeout_seconds);
+        if (!result.ok) {
+            throw std::runtime_error("articulus::viz::Viewer: screenshot failed: " + result.error);
+        }
+        return std::move(result.data);
+    }
+
+    void Viewer::save_screenshot(
+        const std::string& output_path, const ScreenshotOptions& options)
+    {
+        if (output_path.empty()) {
+            throw std::invalid_argument("articulus::viz::Viewer: output_path must not be empty");
+        }
+        ScreenshotOptions resolved = options;
+        if (resolved.format.empty()) {
+            resolved.format = infer_image_format(output_path);
+        }
+        const std::vector<std::uint8_t> bytes = screenshot(resolved);
+        write_binary_file(output_path, bytes);
+    }
+
+    void Viewer::start_recording(const RecordingOptions& options)
+    {
+        if (options.width < 0 || options.height < 0 || (options.width == 0) != (options.height == 0)) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: recording width and height must both be zero or both be "
+                "positive");
+        }
+        if (options.fps <= 0 || options.fps > 240) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: recording fps must be in (0, 240]");
+        }
+        if (options.bitrate <= 0) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: recording bitrate must be positive");
+        }
+        if (!std::isfinite(options.timeout_seconds) || options.timeout_seconds < 0.0) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: timeout_seconds must be finite and non-negative");
+        }
+
+        std::string request_id;
+        std::string rec_id;
+        std::string token;
+        {
+            std::lock_guard<std::mutex> lock(impl_->capture_mutex);
+            if (impl_->recording_active && !impl_->server.has_client(impl_->recording_token)) {
+                impl_->recording_active = false;
+                impl_->recording_token.clear();
+                impl_->recording_id.clear();
+            }
+            if (impl_->recording_active) {
+                throw std::runtime_error(
+                    "articulus::viz::Viewer: recording is already in progress");
+            }
+            request_id = impl_->server.generate_token();
+            rec_id = impl_->server.generate_token();
+
+            std::string cmd = "{\"type\":\"command\",\"command\":\"start_recording\",\"id\":";
+            json_append_escaped(cmd, request_id);
+            cmd += ",\"recordingId\":";
+            json_append_escaped(cmd, rec_id);
+            cmd += ",\"width\":";
+            cmd += std::to_string(options.width);
+            cmd += ",\"height\":";
+            cmd += std::to_string(options.height);
+            cmd += ",\"fps\":";
+            cmd += std::to_string(options.fps);
+            cmd += ",\"bitrate\":";
+            cmd += std::to_string(options.bitrate);
+            cmd += ",\"mimeType\":";
+            json_append_escaped(cmd, options.mime_type);
+            cmd.push_back('}');
+
+            token = impl_->server.dispatch_capture_command(request_id, cmd, { }, true);
+            if (token.empty()) {
+                token = impl_->server.dispatch_capture_command(request_id, cmd, { }, false);
+            }
+            if (token.empty()) {
+                throw std::runtime_error(
+                    "articulus::viz::Viewer: no browser client connected to start recording");
+            }
+            impl_->recording_active = true;
+            impl_->recording_token = token;
+            impl_->recording_id = rec_id;
+        }
+
+        const net::CaptureResult ack
+            = impl_->server.wait_capture(request_id, options.timeout_seconds);
+        if (!ack.ok) {
+            std::lock_guard<std::mutex> lock(impl_->capture_mutex);
+            if (impl_->recording_id == rec_id) {
+                impl_->recording_active = false;
+                impl_->recording_token.clear();
+                impl_->recording_id.clear();
+            }
+            throw std::runtime_error(
+                "articulus::viz::Viewer: failed to start recording: " + ack.error);
+        }
+    }
+
+    RecordedVideo Viewer::stop_recording(double timeout_seconds)
+    {
+        if (!std::isfinite(timeout_seconds) || timeout_seconds < 0.0) {
+            throw std::invalid_argument(
+                "articulus::viz::Viewer: timeout_seconds must be finite and non-negative");
+        }
+        std::string token;
+        std::string rec_id;
+        {
+            std::lock_guard<std::mutex> lock(impl_->capture_mutex);
+            if (!impl_->recording_active) {
+                throw std::runtime_error("articulus::viz::Viewer: no recording is in progress");
+            }
+            token = std::move(impl_->recording_token);
+            rec_id = std::move(impl_->recording_id);
+            impl_->recording_active = false;
+            impl_->recording_token.clear();
+            impl_->recording_id.clear();
+        }
+
+        const std::string request_id = impl_->server.generate_token();
+        std::string cmd = "{\"type\":\"command\",\"command\":\"stop_recording\",\"id\":";
+        json_append_escaped(cmd, request_id);
+        cmd += ",\"recordingId\":";
+        json_append_escaped(cmd, rec_id);
+        cmd.push_back('}');
+
+        if (impl_->server.dispatch_capture_command(request_id, cmd, token, false).empty()) {
+            throw std::runtime_error(
+                "articulus::viz::Viewer: recording browser tab disconnected");
+        }
+        net::CaptureResult result = impl_->server.wait_capture(request_id, timeout_seconds);
+        if (!result.ok) {
+            throw std::runtime_error(
+                "articulus::viz::Viewer: failed to stop recording: " + result.error);
+        }
+        return RecordedVideo { std::move(result.data), std::move(result.content_type) };
+    }
+
+    std::string Viewer::save_recording(const std::string& output_path, double timeout_seconds)
+    {
+        if (output_path.empty()) {
+            throw std::invalid_argument("articulus::viz::Viewer: output_path must not be empty");
+        }
+        const RecordedVideo video = stop_recording(timeout_seconds);
+        write_binary_file(output_path, video.data);
+        return video.mime_type;
+    }
+
+    bool Viewer::is_recording() const
+    {
+        std::lock_guard<std::mutex> lock(impl_->capture_mutex);
+        return impl_->recording_active && impl_->server.has_client(impl_->recording_token);
     }
 
     std::size_t Viewer::model_count() const
@@ -941,6 +1929,18 @@ namespace articulus::viz
     {
         std::lock_guard<std::mutex> lock(impl_->state_mutex);
         return impl_->objects.size();
+    }
+
+    std::size_t Viewer::model_batch_count() const
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        return impl_->model_batches.size();
+    }
+
+    std::size_t Viewer::object_batch_count() const
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        return impl_->object_batches.size();
     }
 
     int Viewer::loaded_clients() const { return impl_->server.loaded_clients(); }

@@ -422,6 +422,151 @@ namespace articulus_test::viz_viewer
             }
         }
 
+        void test_viewer_instanced_batches_and_capture_validation()
+        {
+            const articulus::Model<double> model = make_two_link_arm();
+            constexpr std::size_t count = 8;
+
+            std::vector<articulus::SE3<double>> grid_poses(count, articulus::SE3<double>::identity());
+            std::vector<std::array<double, 4>> tints(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                grid_poses[i].translation = { static_cast<double>(i) * 0.5, 0.0, 0.0 };
+                tints[i] = { static_cast<double>(i) / count, 0.6, 1.0 - static_cast<double>(i) / count, 1.0 };
+            }
+
+            // Convenience single-batch constructor
+            {
+                articulus::viz::ViewerOptions opts;
+                opts.port = 0;
+                articulus::viz::Viewer batch_viewer(model, { }, count, grid_poses, opts);
+                expect(batch_viewer.model_count() == 0, "no single models in batch-only viewer");
+                expect(batch_viewer.model_batch_count() == 1, "one model batch registered");
+                expect(batch_viewer.object_batch_count() == 0, "no object batches");
+
+                std::vector<double> q_batch(count * static_cast<std::size_t>(model.nq()), 0.15);
+                batch_viewer.update_model_batch(0, q_batch.data());
+                batch_viewer.update_model_batch_instance_poses(0, grid_poses);
+                batch_viewer.update_model_batch_colors(0, tints);
+                batch_viewer.update_model_batch_colors(0, { });
+            }
+
+            // Combined scene with model batch + object batch + Update staging
+            articulus::viz::ViewerScene scene;
+            articulus::viz::ViewerModelBatch mb;
+            mb.name = "arms";
+            mb.model = model;
+            mb.count = count;
+            mb.poses = grid_poses;
+            mb.colors = tints;
+            scene.model_batches.push_back(mb);
+
+            articulus::viz::ViewerObjectBatch ob;
+            ob.name = "cubes";
+            ob.count = count;
+            articulus::viz::VisualShape box;
+            box.kind = articulus::viz::ShapeKind::Box;
+            box.box_size = { 0.1, 0.1, 0.1 };
+            ob.shapes.push_back(box);
+            ob.poses = grid_poses;
+            ob.scales.assign(count, { 1.0, 1.5, 2.0 });
+            ob.colors = tints;
+            scene.object_batches.push_back(ob);
+
+            articulus::viz::ViewerOptions opts;
+            opts.port = 0;
+            articulus::viz::Viewer viewer(scene, opts);
+            expect(viewer.model_batch_count() == 1, "scene has 1 model batch");
+            expect(viewer.object_batch_count() == 1, "scene has 1 object batch");
+            expect(!viewer.is_recording(), "not recording initially");
+
+            std::vector<double> q_batch(count * static_cast<std::size_t>(model.nq()), 0.2);
+            std::vector<articulus::SE3<double>> body_poses(
+                count * static_cast<std::size_t>(model.num_bodies()),
+                articulus::SE3<double>::identity());
+            std::vector<articulus::Vec3<double>> scales(count, { 0.5, 0.5, 0.5 });
+
+            viewer.update_model_batch(0, q_batch.data());
+            viewer.update_model_batch_poses(0, body_poses);
+            viewer.update_object_batch_poses(0, grid_poses);
+            viewer.update_object_batch_scales(0, scales);
+            viewer.update_object_batch_colors(0, tints);
+
+            articulus::viz::Viewer::Update upd;
+            upd.model_batch(0, q_batch)
+                .model_batch_poses(0, body_poses)
+                .model_batch_instance_poses(0, grid_poses)
+                .model_batch_colors(0, tints)
+                .object_batch_poses(0, grid_poses)
+                .object_batch_scales(0, scales)
+                .object_batch_colors(0, tints);
+            viewer.apply(upd);
+
+            // Batch validation checks
+            expect_throws_as<std::out_of_range>(
+                [&] { viewer.update_model_batch(2, q_batch.data()); },
+                "out-of-range model batch index");
+            expect_throws_as<std::out_of_range>(
+                [&] { viewer.update_object_batch_poses(2, grid_poses); },
+                "out-of-range object batch index");
+            expect_throws_with<std::invalid_argument>(
+                [&] { viewer.update_model_batch(0, nullptr); }, "must not be null",
+                "null batch q rejected");
+            expect_throws_with<std::invalid_argument>(
+                [&] {
+                    viewer.update_object_batch_scales(
+                        0, std::vector<articulus::Vec3<double>>(count, { 1.0, 0.0, 1.0 }));
+                },
+                "scale", "zero object batch scale rejected");
+            expect_throws_with<std::invalid_argument>(
+                [&] {
+                    articulus::viz::ViewerScene bad;
+                    articulus::viz::ViewerModelBatch zero_mb;
+                    zero_mb.model = model;
+                    zero_mb.count = 0;
+                    bad.model_batches.push_back(zero_mb);
+                    articulus::viz::Viewer v(bad, opts);
+                },
+                "positive", "zero model batch count rejected");
+
+            // Camera and capture validation checks
+            viewer.set_camera({ 2.0, -2.0, 1.5 }, { 0.0, 0.0, 0.3 }, 45.0);
+            viewer.reset_camera();
+            expect_throws_with<std::invalid_argument>(
+                [&] { viewer.set_camera({ 1.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 }, 0.0); }, "fov",
+                "invalid camera fov rejected");
+
+            articulus::viz::ScreenshotOptions bad_size;
+            bad_size.width = 640;
+            bad_size.height = 0;
+            expect_throws_with<std::invalid_argument>(
+                [&] { (void)viewer.screenshot(bad_size); }, "width and height",
+                "mismatched screenshot dimensions rejected");
+
+            articulus::viz::ScreenshotOptions bad_fmt;
+            bad_fmt.format = "bmp";
+            expect_throws_with<std::invalid_argument>(
+                [&] { (void)viewer.screenshot(bad_fmt); }, "format",
+                "unsupported screenshot format rejected");
+
+            expect_throws_with<std::runtime_error>(
+                [&] { (void)viewer.screenshot(); }, "no browser client",
+                "screenshot without client throws runtime_error");
+
+            articulus::viz::RecordingOptions bad_fps;
+            bad_fps.fps = 0;
+            expect_throws_with<std::invalid_argument>(
+                [&] { viewer.start_recording(bad_fps); }, "fps",
+                "zero recording fps rejected");
+
+            expect_throws_with<std::runtime_error>(
+                [&] { viewer.start_recording(); }, "no browser client",
+                "start_recording without client throws runtime_error");
+
+            expect_throws_with<std::runtime_error>(
+                [&] { (void)viewer.stop_recording(); }, "no recording",
+                "stop_recording when inactive throws runtime_error");
+        }
+
     } // namespace
 
     TestCases cases()
@@ -431,6 +576,8 @@ namespace articulus_test::viz_viewer
             { "multi_model_objects_and_updates", &test_viewer_multi_model_objects_and_updates },
             { "http_endpoints_and_cache_headers", &test_viewer_http_endpoints_and_cache_headers },
             { "validation_symlinks_and_textures", &test_viewer_validation_symlinks_and_textures },
+            { "instanced_batches_and_capture_validation",
+                &test_viewer_instanced_batches_and_capture_validation },
         };
     }
 

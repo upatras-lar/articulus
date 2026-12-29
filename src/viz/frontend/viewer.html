@@ -7,8 +7,9 @@
   html, body { margin: 0; height: 100%; background: #14161a; overflow: hidden; }
   #status {
     position: fixed; top: 8px; left: 8px; z-index: 10;
-    font: 12px/1.4 monospace; color: #c8ccd4; background: rgba(0,0,0,0.35);
+    font: 12px/1.4 monospace; color: #c8ccd4; background: rgba(0,0,0,0.45);
     padding: 4px 8px; border-radius: 4px; pointer-events: none;
+    backdrop-filter: blur(4px);
   }
   #loading {
     position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column;
@@ -22,12 +23,124 @@
   .logo { background: #fff; border-radius: 12px; display: block; }
   #badge { position: fixed; top: 8px; right: 8px; z-index: 10; height: 48px; opacity: 0.9; pointer-events: none; }
   #loading .logo { height: 110px; margin-bottom: 8px; }
+
+  #toolbar {
+    position: fixed; bottom: 12px; right: 12px; z-index: 15;
+    display: flex; align-items: center; gap: 6px;
+    font: 12px/1.2 monospace; color: #e2e6ee;
+  }
+  .tb-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 10px; border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 6px; background: rgba(20, 22, 28, 0.78);
+    color: #e2e6ee; font: inherit; cursor: pointer;
+    backdrop-filter: blur(6px);
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .tb-btn:hover:not(:disabled) {
+    background: rgba(38, 43, 54, 0.92); border-color: rgba(126, 166, 255, 0.55);
+  }
+  .tb-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .tb-btn.recording {
+    background: rgba(165, 28, 36, 0.88); border-color: rgba(255, 110, 110, 0.75); color: #fff;
+  }
+  .tb-btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+  .rec-dot {
+    width: 8px; height: 8px; border-radius: 50%; background: #ff4d4f; display: inline-block;
+  }
+  .tb-btn.recording .rec-dot {
+    background: #fff; animation: pulse 1s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+
+  #capture-settings {
+    position: fixed; bottom: 52px; right: 12px; z-index: 15;
+    display: none; flex-direction: column; gap: 8px;
+    min-width: 210px; padding: 10px 12px;
+    background: rgba(20, 22, 28, 0.92); border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 8px; color: #d8dce6; font: 12px/1.4 monospace;
+    backdrop-filter: blur(8px);
+  }
+  #capture-settings.open { display: flex; }
+  .setting-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .setting-row select {
+    background: #222630; color: #e2e6ee; border: 1px solid rgba(255,255,255,0.15);
+    border-radius: 4px; padding: 2px 6px; font: inherit;
+  }
+  #toast {
+    position: fixed; bottom: 52px; left: 50%; transform: translateX(-50%);
+    z-index: 18; padding: 6px 12px; border-radius: 6px;
+    background: rgba(20, 22, 28, 0.9); border: 1px solid rgba(126, 166, 255, 0.4);
+    color: #e2e6ee; font: 12px/1.4 monospace; pointer-events: none;
+    opacity: 0; transition: opacity 0.2s;
+  }
+  #toast.show { opacity: 1; }
 </style>
 </head>
 <body>
 <div id="status">connecting...</div>
 <img id="badge" class="logo" src="/logo.png" alt="Articulus" onerror="this.remove()" />
 <div id="loading"><img class="logo" src="/logo.png" alt="" onerror="this.remove()" /><div id="loading-text">connecting...</div><div id="bar"><div id="fill"></div></div></div>
+
+<div id="capture-settings">
+  <div class="setting-row">
+    <label for="opt-img-fmt">Image</label>
+    <select id="opt-img-fmt">
+      <option value="png" selected>PNG</option>
+      <option value="jpeg">JPEG</option>
+      <option value="webp">WebP</option>
+    </select>
+  </div>
+  <div class="setting-row">
+    <label for="opt-res">Size</label>
+    <select id="opt-res">
+      <option value="0x0" selected>Viewport</option>
+      <option value="1280x720">1280x720</option>
+      <option value="1920x1080">1920x1080</option>
+    </select>
+  </div>
+  <div class="setting-row">
+    <label for="opt-fps">Video FPS</label>
+    <select id="opt-fps">
+      <option value="24">24</option>
+      <option value="30" selected>30</option>
+      <option value="60">60</option>
+    </select>
+  </div>
+  <div class="setting-row">
+    <label for="opt-bitrate">Bitrate</label>
+    <select id="opt-bitrate">
+      <option value="4000000">4 Mbps</option>
+      <option value="8000000" selected>8 Mbps</option>
+      <option value="16000000">16 Mbps</option>
+    </select>
+  </div>
+  <button id="btn-fit" class="tb-btn" type="button" style="justify-content:center;">Fit camera</button>
+</div>
+
+<div id="toolbar">
+  <button id="btn-screenshot" class="tb-btn" type="button" title="Save screenshot">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+      <circle cx="12" cy="13" r="4"/>
+    </svg>
+    <span>Screenshot</span>
+  </button>
+  <button id="btn-record" class="tb-btn" type="button" title="Record video">
+    <span class="rec-dot"></span>
+    <span id="rec-label">Record</span>
+  </button>
+  <button id="btn-settings" class="tb-btn" type="button" title="Capture settings">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3"/>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+    </svg>
+  </button>
+</div>
+<div id="toast"></div>
+
 <script type="importmap">
 {
   "imports": {
@@ -47,13 +160,40 @@ const statusEl = document.getElementById("status");
 const loadingEl = document.getElementById("loading");
 const loadingText = document.getElementById("loading-text");
 const loadingFill = document.getElementById("fill");
+const btnScreenshot = document.getElementById("btn-screenshot");
+const btnRecord = document.getElementById("btn-record");
+const recLabel = document.getElementById("rec-label");
+const btnSettings = document.getElementById("btn-settings");
+const settingsPanel = document.getElementById("capture-settings");
+const btnFit = document.getElementById("btn-fit");
+const optImgFmt = document.getElementById("opt-img-fmt");
+const optRes = document.getElementById("opt-res");
+const optFps = document.getElementById("opt-fps");
+const optBitrate = document.getElementById("opt-bitrate");
+const toastEl = document.getElementById("toast");
 
-// Mesh loading progress. Every mesh counts once, whether it loads or fails; when all are done the overlay
-// fades out and the page tells the server which WebSocket tab finished loading.
+let toastTimer = null;
+function showToast(message) {
+  toastEl.textContent = message;
+  toastEl.classList.add("show");
+  if (toastTimer !== null) {
+    clearTimeout(toastTimer);
+  }
+  toastTimer = setTimeout(() => {
+    toastEl.classList.remove("show");
+    toastTimer = null;
+  }, 2200);
+}
+
+// Mesh loading progress. Every unique mesh task counts once, whether it loads or fails;
+// when all are done and initial frames have arrived, the overlay fades out and the page
+// tells the server which WebSocket tab finished loading.
 let meshesTotal = 0;
 let meshesDone = 0;
 let sceneId = 0;
 let readyToken = null;
+let userCameraOverride = false;
+let needsRender = true;
 
 function showProgress() {
   loadingText.textContent = meshesTotal === 0
@@ -66,6 +206,7 @@ function meshFinished(id) {
     return; // a mesh of a scene that has since been replaced
   }
   ++meshesDone;
+  needsRender = true;
   showProgress();
   maybeFinishLoading(id);
 }
@@ -80,6 +221,9 @@ function maybeFinishLoading(id = sceneId) {
   if (modelGroups.length > 0 && !frameReceived) {
     return;
   }
+  if ((modelBatchGroups.length > 0 || objectBatchGroups.length > 0) && !batchFrameReceived) {
+    return;
+  }
   finishLoading(id);
 }
 
@@ -90,13 +234,15 @@ function finishLoading(id = sceneId) {
   finishedSceneId = id;
   loadingFill.style.width = "100%";
   loadingEl.classList.add("done");
-  fitCameraToScene();
+  if (!userCameraOverride) {
+    fitCameraToScene();
+  }
   if (readyToken !== null) {
     fetch(`/ready?token=${encodeURIComponent(readyToken)}`, { cache: "no-store" }).catch(() => {});
   }
 }
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -120,6 +266,7 @@ camera.position.set(1.6, -1.6, 1.2);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 0, 0.3);
 controls.update();
+controls.addEventListener("change", () => { needsRender = true; });
 
 scene.add(new THREE.AmbientLight(0xffffff, 0.55));
 scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x252832, 1.55));
@@ -159,6 +306,17 @@ const colladaLoader = new ColladaLoader();
 
 const placeholderMaterial = new THREE.MeshStandardMaterial({ color: 0x7ea6ff, roughness: 0.7 });
 
+// Reusable scratch objects for zero-allocation binary frame updates.
+const _pos = new THREE.Vector3();
+const _quat = new THREE.Quaternion();
+const _scale = new THREE.Vector3(1, 1, 1);
+const _unitScale = new THREE.Vector3(1, 1, 1);
+const _parentMat = new THREE.Matrix4();
+const _instMat = new THREE.Matrix4();
+const _color = new THREE.Color();
+const _white = new THREE.Color(1, 1, 1);
+const _tempBox = new THREE.Box3();
+
 function applyOrigin(object3d, origin) {
   object3d.position.set(origin[0], origin[1], origin[2]);
   object3d.quaternion.set(origin[3], origin[4], origin[5], origin[6]);
@@ -168,14 +326,9 @@ function addPlaceholderAxes(group) {
   group.add(new THREE.AxesHelper(0.08));
 }
 
-// URDF <material> color, when the shape has one; otherwise the shared flat
-// default. Used for procedural primitives and for mesh formats that carry
-// no material of their own (STL). glTF/Collada materials normally remain
-// untouched, except for color-only assets whose URDF color is the only useful
-// material description (notably the Talos GLBs).
-function materialFor(shape) {
+function materialFor(shape, cloneDefault = false) {
   if (!shape.color) {
-    return placeholderMaterial;
+    return cloneDefault ? placeholderMaterial.clone() : placeholderMaterial;
   }
   const [r, g, b, a] = shape.color;
   const transparent = a < 1;
@@ -185,6 +338,13 @@ function materialFor(shape) {
     side: transparent ? THREE.DoubleSide : THREE.FrontSide,
     depthWrite: !transparent,
   });
+}
+
+function tuneMaterial(material) {
+  if (material && (material.isMeshStandardMaterial || material.isMeshPhysicalMaterial)) {
+    material.metalness = Math.min(material.metalness || 0, 0.25);
+    material.roughness = Math.max(material.roughness || 0, 0.62);
+  }
 }
 
 function prepareObject(object3d) {
@@ -197,10 +357,7 @@ function prepareObject(object3d) {
     node.castShadow = !isTransparent;
     node.receiveShadow = true;
     for (const material of materials) {
-      if (material && (material.isMeshStandardMaterial || material.isMeshPhysicalMaterial)) {
-        material.metalness = Math.min(material.metalness || 0, 0.25);
-        material.roughness = Math.max(material.roughness || 0, 0.62);
-      }
+      tuneMaterial(material);
     }
   });
   return object3d;
@@ -220,9 +377,6 @@ function applyUrdfColorToColorOnlyMesh(object3d, shape) {
       if (!material || !material.vertexColors || material.map || !material.color) {
         continue;
       }
-      // Some URDF packages export only vertex colors in their GLBs. Those
-      // values can be near-black even though the URDF names a brighter
-      // material; use the URDF color rather than multiplying both colors.
       material.vertexColors = false;
       material.color.setRGB(r, g, b);
       material.transparent = a < 1;
@@ -232,24 +386,130 @@ function applyUrdfColorToColorOnlyMesh(object3d, shape) {
   });
 }
 
-// Frees the GPU resources of a removed object: its geometries, materials and
-// their textures (the shared placeholder material stays).
-function disposeObject(object3d) {
+function cloneMaterialWithShapeRules(material, geometry, shape) {
+  const cloned = material ? material.clone() : materialFor(shape, true);
+  tuneMaterial(cloned);
+  if (shape.color && geometry?.getAttribute("color")
+      && cloned.vertexColors && !cloned.map && cloned.color) {
+    const [r, g, b, a] = shape.color;
+    cloned.vertexColors = false;
+    cloned.color.setRGB(r, g, b);
+    cloned.transparent = a < 1;
+    cloned.opacity = a;
+    cloned.needsUpdate = true;
+  }
+  return cloned;
+}
+
+function disposeMaterial(material) {
+  if (!material || material === placeholderMaterial) {
+    return;
+  }
+  for (const value of Object.values(material)) {
+    if (value && value.isTexture) {
+      value.dispose();
+    }
+  }
+  material.dispose();
+}
+
+function disposeObject(object3d, skipSharedGeometry = false) {
   object3d.traverse((node) => {
-    node.geometry?.dispose();
+    if (!skipSharedGeometry && node.geometry && !node.userData?.sharedGeometry) {
+      node.geometry.dispose();
+    }
     const materials = Array.isArray(node.material) ? node.material : [node.material];
     for (const material of materials) {
-      if (!material || material === placeholderMaterial) {
-        continue;
-      }
-      for (const value of Object.values(material)) {
-        if (value && value.isTexture) {
-          value.dispose();
-        }
-      }
-      material.dispose();
+      disposeMaterial(material);
     }
   });
+}
+
+// Per-scene mesh asset cache so repeated URLs (e.g. multiple instances or batches)
+// are fetched and parsed once.
+let meshAssetCache = new Map();
+let ownedCachedAssets = [];
+
+function clearMeshAssetCache() {
+  for (const asset of ownedCachedAssets) {
+    if (asset.kind === "stl") {
+      asset.geometry.dispose();
+    } else if (asset.object3d) {
+      disposeObject(asset.object3d, false);
+    }
+  }
+  ownedCachedAssets = [];
+  meshAssetCache.clear();
+}
+
+function loadMeshAsset(url, id) {
+  if (meshAssetCache.has(url)) {
+    return meshAssetCache.get(url);
+  }
+  const extension = url.split(/[?#]/)[0].split(".").pop().toLowerCase();
+  const promise = new Promise((resolve, reject) => {
+    if (extension === "glb" || extension === "gltf") {
+      gltfLoader.load(url, (gltf) => {
+        if (id !== sceneId) {
+          disposeObject(gltf.scene);
+          reject(new Error("stale scene"));
+          return;
+        }
+        const asset = { kind: "scene", object3d: gltf.scene };
+        ownedCachedAssets.push(asset);
+        resolve(asset);
+      }, undefined, reject);
+    } else if (extension === "stl") {
+      stlLoader.load(url, (geometry) => {
+        if (id !== sceneId) {
+          geometry.dispose();
+          reject(new Error("stale scene"));
+          return;
+        }
+        const asset = { kind: "stl", geometry };
+        ownedCachedAssets.push(asset);
+        resolve(asset);
+      }, undefined, reject);
+    } else if (extension === "dae") {
+      colladaLoader.load(url, (collada) => {
+        if (id !== sceneId) {
+          disposeObject(collada.scene);
+          reject(new Error("stale scene"));
+          return;
+        }
+        // Cancel only ColladaLoader's Z_UP->Y_UP root rotation; keep unit-conversion scale.
+        collada.scene.quaternion.identity();
+        const asset = { kind: "scene", object3d: collada.scene };
+        ownedCachedAssets.push(asset);
+        resolve(asset);
+      }, undefined, reject);
+    } else {
+      reject(new Error("unsupported mesh extension: " + extension));
+    }
+  });
+  meshAssetCache.set(url, promise);
+  return promise;
+}
+
+function instantiateCachedAsset(asset, shape) {
+  if (asset.kind === "stl") {
+    const mesh = new THREE.Mesh(asset.geometry, materialFor(shape, true));
+    mesh.userData.sharedGeometry = true;
+    return prepareObject(mesh);
+  }
+  const clone = asset.object3d.clone(true);
+  clone.traverse((node) => {
+    if (!node.isMesh) {
+      return;
+    }
+    node.userData.sharedGeometry = true;
+    if (Array.isArray(node.material)) {
+      node.material = node.material.map((m) => cloneMaterialWithShapeRules(m, node.geometry, shape));
+    } else {
+      node.material = cloneMaterialWithShapeRules(node.material, node.geometry, shape);
+    }
+  });
+  return prepareObject(clone);
 }
 
 function addShape(group, shape, id) {
@@ -263,8 +523,6 @@ function addShape(group, shape, id) {
     return;
   }
   if (shape.kind === "cylinder") {
-    // URDF cylinders are aligned with their own local Z axis; three.js
-    // CylinderGeometry is built along Y, so rotate it into place.
     const geometry = new THREE.CylinderGeometry(shape.radius, shape.radius, shape.length, 24);
     const mesh = prepareObject(new THREE.Mesh(geometry, materialFor(shape)));
     mesh.rotation.x = Math.PI / 2;
@@ -272,8 +530,6 @@ function addShape(group, shape, id) {
     return;
   }
   if (shape.kind === "cone") {
-    // Cones are aligned with their local Z axis (base at -length/2, apex at +length/2);
-    // three.js ConeGeometry is built along Y with base at -length/2 and apex at +length/2.
     const geometry = new THREE.ConeGeometry(shape.radius, shape.length, 32);
     const mesh = prepareObject(new THREE.Mesh(geometry, materialFor(shape)));
     mesh.rotation.x = Math.PI / 2;
@@ -286,62 +542,282 @@ function addShape(group, shape, id) {
     return;
   }
   if (shape.kind === "mesh") {
-    const extension = shape.url.split(/[?#]/)[0].split(".").pop().toLowerCase();
-    // Multiply rather than overwrite: URDF's own <mesh scale="..."> is an
-    // extra factor on top of whatever a loader already applied, not a
-    // replacement for it. GLTFLoader/STLLoader hand back objects at scale 1,
-    // so this is a no-op for them; ColladaLoader is the one that matters
-    // here (see below).
-    const onLoaded = (object3d) => {
+    loadMeshAsset(shape.url, id).then((asset) => {
       if (id !== sceneId) {
-        disposeObject(object3d); // a mesh of a scene that has since been replaced
         return;
       }
-      prepareObject(object3d);
-      applyUrdfColorToColorOnlyMesh(object3d, shape);
+      const object3d = instantiateCachedAsset(asset, shape);
       object3d.scale.multiply(new THREE.Vector3(shape.scale[0], shape.scale[1], shape.scale[2]));
       holder.add(object3d);
       meshFinished(id);
-    };
-    const onError = (error) => {
+    }).catch((error) => {
       console.warn("articulus viewer: could not load mesh", shape.url, error);
       if (id === sceneId) {
         holder.add(new THREE.AxesHelper(0.05));
       }
       meshFinished(id);
-    };
-    if (extension === "glb" || extension === "gltf") {
-      gltfLoader.load(shape.url, (gltf) => onLoaded(gltf.scene), undefined, onError);
-    } else if (extension === "stl") {
-      stlLoader.load(shape.url, (geometry) => {
-        onLoaded(new THREE.Mesh(geometry, materialFor(shape)));
-      }, undefined, onError);
-    } else if (extension === "dae") {
-      colladaLoader.load(shape.url, (collada) => {
-        // ColladaLoader reads <asset><up_axis> and auto-rotates the loaded
-        // scene to Three's Y-up convention when the file declares Z_UP -
-        // extremely common for ROS/URDF-associated exports. URDF's own
-        // <origin> already assumes the mesh's raw vertices sit directly in
-        // the link frame with no such reinterpretation, so that correction
-        // fights the pose we already apply via `holder`. Cancel only the
-        // rotation it injected into the scene root; keep any unit-conversion
-        // scale it applied (e.g. millimeter-authored meshes), since that one
-        // is legitimate and onLoaded's multiply above still layers on top
-        // of it correctly.
-        collada.scene.quaternion.identity();
-        onLoaded(collada.scene);
-      }, undefined, onError);
-    } else {
-      queueMicrotask(() => onError(new Error("unsupported mesh extension: " + extension)));
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// GPU-instanced rendering helpers (THREE.InstancedMesh)
+// ---------------------------------------------------------------------------
+function makeInstancedEntry(geometry, material, localMatrix, count, sharedGeometry = false) {
+  const imesh = new THREE.InstancedMesh(geometry, material, count);
+  imesh.frustumCulled = false;
+  imesh.userData.sharedGeometry = sharedGeometry;
+  const materials = Array.isArray(material) ? material : [material];
+  const isTransparent = materials.some((m) => m && m.transparent);
+  imesh.castShadow = !isTransparent;
+  imesh.receiveShadow = true;
+  const baseColors = materials.map((m) => (m && m.color ? m.color.clone() : null));
+  const identity = new THREE.Matrix4();
+  for (let i = 0; i < count; ++i) {
+    imesh.setMatrixAt(i, identity);
+  }
+  imesh.instanceMatrix.needsUpdate = true;
+  return { mesh: imesh, localMatrix, baseColors, hasInstanceColor: false, whiteBase: false };
+}
+
+function makeInstancedAxisPlaceholders(count) {
+  const specs = [
+    { dims: [0.08, 0.004, 0.004], offset: [0.04, 0, 0], color: 0xff4444 },
+    { dims: [0.004, 0.08, 0.004], offset: [0, 0.04, 0], color: 0x44ff44 },
+    { dims: [0.004, 0.004, 0.08], offset: [0, 0, 0.04], color: 0x4488ff },
+  ];
+  return specs.map((spec) => {
+    const geom = new THREE.BoxGeometry(spec.dims[0], spec.dims[1], spec.dims[2]);
+    const mat = new THREE.MeshBasicMaterial({ color: spec.color });
+    const local = new THREE.Matrix4().makeTranslation(spec.offset[0], spec.offset[1], spec.offset[2]);
+    const entry = makeInstancedEntry(geom, mat, local, count, false);
+    entry.mesh.castShadow = false;
+    entry.mesh.receiveShadow = false;
+    entry.mesh.userData.isAxisPlaceholder = true;
+    return entry;
+  });
+}
+
+function setEntryColors(entry, colors, count, overrideBaseWhite) {
+  const materials = Array.isArray(entry.mesh.material) ? entry.mesh.material : [entry.mesh.material];
+  if (colors) {
+    if (overrideBaseWhite && !entry.whiteBase) {
+      for (const m of materials) {
+        if (m && m.color) {
+          m.color.setRGB(1, 1, 1);
+        }
+      }
+      entry.whiteBase = true;
     }
+    const hadColor = entry.mesh.instanceColor !== null;
+    for (let i = 0; i < count; ++i) {
+      const off = i * 4;
+      _color.setRGB(colors[off], colors[off + 1], colors[off + 2]);
+      entry.mesh.setColorAt(i, _color);
+    }
+    if (entry.mesh.instanceColor) {
+      entry.mesh.instanceColor.needsUpdate = true;
+    }
+    if (!hadColor) {
+      for (const m of materials) {
+        if (m) {
+          m.needsUpdate = true;
+        }
+      }
+    }
+    entry.hasInstanceColor = true;
+  } else if (entry.hasInstanceColor) {
+    if (entry.whiteBase) {
+      for (let mIdx = 0; mIdx < materials.length; ++mIdx) {
+        if (materials[mIdx] && materials[mIdx].color && entry.baseColors[mIdx]) {
+          materials[mIdx].color.copy(entry.baseColors[mIdx]);
+        }
+      }
+      entry.whiteBase = false;
+    }
+    for (let i = 0; i < count; ++i) {
+      entry.mesh.setColorAt(i, _white);
+    }
+    if (entry.mesh.instanceColor) {
+      entry.mesh.instanceColor.needsUpdate = true;
+    }
+    entry.hasInstanceColor = false;
+  }
+}
+
+function updateModelBatchBodyEntries(batch, bodyIndex, entries) {
+  if (!batch.lastPoses || entries.length === 0) {
+    return;
+  }
+  const poses = batch.lastPoses;
+  const count = batch.count;
+  const nb = batch.numBodies;
+  for (let i = 0; i < count; ++i) {
+    const off = (i * nb + bodyIndex) * 7;
+    _pos.set(poses[off], poses[off + 1], poses[off + 2]);
+    _quat.set(poses[off + 3], poses[off + 4], poses[off + 5], poses[off + 6]);
+    _parentMat.compose(_pos, _quat, _unitScale);
+    for (let e = 0; e < entries.length; ++e) {
+      const entry = entries[e];
+      _instMat.multiplyMatrices(_parentMat, entry.localMatrix);
+      entry.mesh.setMatrixAt(i, _instMat);
+    }
+  }
+  for (let e = 0; e < entries.length; ++e) {
+    entries[e].mesh.instanceMatrix.needsUpdate = true;
+    if (!entries[e].mesh.userData.isAxisPlaceholder) {
+      setEntryColors(entries[e], batch.lastColors, count, false);
+    }
+  }
+}
+
+function updateObjectBatchEntries(batch, entries) {
+  if (!batch.lastPoses || entries.length === 0) {
+    return;
+  }
+  const poses = batch.lastPoses;
+  const scales = batch.lastScales;
+  const count = batch.count;
+  for (let i = 0; i < count; ++i) {
+    const off = i * 7;
+    _pos.set(poses[off], poses[off + 1], poses[off + 2]);
+    _quat.set(poses[off + 3], poses[off + 4], poses[off + 5], poses[off + 6]);
+    if (scales) {
+      const soff = i * 3;
+      _scale.set(scales[soff], scales[soff + 1], scales[soff + 2]);
+    } else {
+      _scale.set(1, 1, 1);
+    }
+    _parentMat.compose(_pos, _quat, _scale);
+    for (let e = 0; e < entries.length; ++e) {
+      const entry = entries[e];
+      _instMat.multiplyMatrices(_parentMat, entry.localMatrix);
+      entry.mesh.setMatrixAt(i, _instMat);
+    }
+  }
+  for (let e = 0; e < entries.length; ++e) {
+    entries[e].mesh.instanceMatrix.needsUpdate = true;
+    if (!entries[e].mesh.userData.isAxisPlaceholder) {
+      setEntryColors(entries[e], batch.lastColors, count, true);
+    }
+  }
+}
+
+function addInstancedShape(root, targetEntries, shape, count, id, onReady) {
+  const holder = new THREE.Group();
+  applyOrigin(holder, shape.origin);
+  holder.updateMatrix();
+
+  if (shape.kind === "box") {
+    const geometry = new THREE.BoxGeometry(shape.size[0], shape.size[1], shape.size[2]);
+    const entry = makeInstancedEntry(geometry, materialFor(shape, true), holder.matrix.clone(), count);
+    root.add(entry.mesh);
+    targetEntries.push(entry);
+    return;
+  }
+  if (shape.kind === "cylinder") {
+    const geometry = new THREE.CylinderGeometry(shape.radius, shape.radius, shape.length, 24);
+    const local = holder.matrix.clone().multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
+    const entry = makeInstancedEntry(geometry, materialFor(shape, true), local, count);
+    root.add(entry.mesh);
+    targetEntries.push(entry);
+    return;
+  }
+  if (shape.kind === "cone") {
+    const geometry = new THREE.ConeGeometry(shape.radius, shape.length, 32);
+    const local = holder.matrix.clone().multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
+    const entry = makeInstancedEntry(geometry, materialFor(shape, true), local, count);
+    root.add(entry.mesh);
+    targetEntries.push(entry);
+    return;
+  }
+  if (shape.kind === "sphere") {
+    const geometry = new THREE.SphereGeometry(shape.radius, 24, 16);
+    const entry = makeInstancedEntry(geometry, materialFor(shape, true), holder.matrix.clone(), count);
+    root.add(entry.mesh);
+    targetEntries.push(entry);
+    return;
+  }
+  if (shape.kind === "mesh") {
+    loadMeshAsset(shape.url, id).then((asset) => {
+      if (id !== sceneId) {
+        return;
+      }
+      const created = [];
+      if (asset.kind === "stl") {
+        const local = holder.matrix.clone().multiply(
+          new THREE.Matrix4().makeScale(shape.scale[0], shape.scale[1], shape.scale[2]));
+        const entry = makeInstancedEntry(asset.geometry, materialFor(shape, true), local, count, true);
+        root.add(entry.mesh);
+        targetEntries.push(entry);
+        created.push(entry);
+      } else {
+        const wrapper = new THREE.Group();
+        applyOrigin(wrapper, shape.origin);
+        const template = asset.object3d.clone(true);
+        template.scale.multiply(new THREE.Vector3(shape.scale[0], shape.scale[1], shape.scale[2]));
+        wrapper.add(template);
+        wrapper.updateMatrixWorld(true);
+        wrapper.traverse((node) => {
+          if (!node.isMesh || !node.geometry) {
+            return;
+          }
+          let mat;
+          if (Array.isArray(node.material)) {
+            mat = node.material.map((m) => cloneMaterialWithShapeRules(m, node.geometry, shape));
+          } else {
+            mat = cloneMaterialWithShapeRules(node.material, node.geometry, shape);
+          }
+          const entry = makeInstancedEntry(node.geometry, mat, node.matrixWorld.clone(), count, true);
+          root.add(entry.mesh);
+          targetEntries.push(entry);
+          created.push(entry);
+        });
+      }
+      if (onReady) {
+        onReady(created);
+      }
+      meshFinished(id);
+    }).catch((error) => {
+      console.warn("articulus viewer: could not load instanced mesh", shape.url, error);
+      if (id === sceneId) {
+        const fallback = makeInstancedAxisPlaceholders(count);
+        for (const entry of fallback) {
+          root.add(entry.mesh);
+          targetEntries.push(entry);
+        }
+        if (onReady) {
+          onReady(fallback);
+        }
+      }
+      meshFinished(id);
+    });
   }
 }
 
 let modelGroups = [];
 let objectGroups = [];
+let modelBatchGroups = [];
+let objectBatchGroups = [];
 let finishedSceneId = -1;
 let buildingScene = false;
 let frameReceived = false;
+let batchFrameReceived = false;
+
+function expandBoundsByInstancedMesh(bounds, imesh) {
+  if (!imesh || imesh.count === 0) {
+    return;
+  }
+  imesh.computeBoundingBox();
+  if (imesh.boundingBox && !imesh.boundingBox.isEmpty()) {
+    _tempBox.copy(imesh.boundingBox);
+    if (imesh.parent) {
+      imesh.updateMatrixWorld(true);
+      _tempBox.applyMatrix4(imesh.matrixWorld);
+    }
+    bounds.union(_tempBox);
+  }
+}
 
 function fitCameraToScene() {
   const bounds = new THREE.Box3();
@@ -350,6 +826,18 @@ function fitCameraToScene() {
   }
   for (const object of objectGroups) {
     bounds.expandByObject(object);
+  }
+  for (const batch of modelBatchGroups) {
+    for (const body of batch.bodies) {
+      for (const entry of body.entries) {
+        expandBoundsByInstancedMesh(bounds, entry.mesh);
+      }
+    }
+  }
+  for (const batch of objectBatchGroups) {
+    for (const entry of batch.entries) {
+      expandBoundsByInstancedMesh(bounds, entry.mesh);
+    }
   }
   if (bounds.isEmpty()) {
     return;
@@ -367,26 +855,53 @@ function fitCameraToScene() {
   controls.minDistance = radius * 0.08;
   controls.maxDistance = radius * 30;
   controls.update();
+
+  // Adapt shadow frustum and ground plane to large instanced scenes.
+  const shadowExtent = Math.max(8, radius * 1.6);
+  keyLight.shadow.camera.left = -shadowExtent;
+  keyLight.shadow.camera.right = shadowExtent;
+  keyLight.shadow.camera.top = shadowExtent;
+  keyLight.shadow.camera.bottom = -shadowExtent;
+  keyLight.shadow.camera.far = Math.max(30, shadowExtent * 4);
+  keyLight.shadow.camera.updateProjectionMatrix();
+  const groundScale = Math.max(1, (radius * 4) / 20);
+  ground.scale.set(groundScale, groundScale, 1);
+  needsRender = true;
 }
 
 function buildScene(message) {
   buildingScene = true;
   frameReceived = false;
+  batchFrameReceived = false;
   for (const model of modelGroups) {
     scene.remove(model.root);
-    disposeObject(model.root);
+    disposeObject(model.root, true);
   }
   for (const group of objectGroups) {
     scene.remove(group);
-    disposeObject(group);
+    disposeObject(group, true);
   }
+  for (const batch of modelBatchGroups) {
+    scene.remove(batch.root);
+    disposeObject(batch.root, true);
+  }
+  for (const batch of objectBatchGroups) {
+    scene.remove(batch.root);
+    disposeObject(batch.root, true);
+  }
+  clearMeshAssetCache();
+
   modelGroups = [];
   objectGroups = [];
+  modelBatchGroups = [];
+  objectBatchGroups = [];
+
   const id = ++sceneId;
   readyToken = message.readyToken || null;
   finishedSceneId = -1;
   meshesTotal = 0;
   meshesDone = 0;
+
   for (const model of (message.models || [])) {
     for (const body of model.bodies) {
       for (const shape of body.shapes) {
@@ -399,8 +914,22 @@ function buildScene(message) {
       meshesTotal += shape.kind === "mesh" ? 1 : 0;
     }
   }
+  for (const batch of (message.modelBatches || [])) {
+    for (const body of batch.bodies) {
+      for (const shape of body.shapes) {
+        meshesTotal += shape.kind === "mesh" ? 1 : 0;
+      }
+    }
+  }
+  for (const batch of (message.objectBatches || [])) {
+    for (const shape of batch.shapes) {
+      meshesTotal += shape.kind === "mesh" ? 1 : 0;
+    }
+  }
+
   loadingEl.classList.remove("done");
   showProgress();
+
   modelGroups = (message.models || []).map((model) => {
     const root = new THREE.Group();
     root.name = model.name;
@@ -421,6 +950,7 @@ function buildScene(message) {
     scene.add(root);
     return { root, bodies };
   });
+
   objectGroups = (message.objects || []).map((object) => {
     const group = new THREE.Group();
     group.name = object.name;
@@ -435,9 +965,87 @@ function buildScene(message) {
     scene.add(group);
     return group;
   });
+
+  modelBatchGroups = (message.modelBatches || []).map((batchMsg) => {
+    const root = new THREE.Group();
+    root.name = batchMsg.name;
+    const batch = {
+      root,
+      name: batchMsg.name,
+      count: batchMsg.count,
+      numBodies: batchMsg.bodies.length,
+      bodies: [],
+      lastPoses: null,
+      lastColors: null,
+    };
+    batch.bodies = batchMsg.bodies.map((bodyMsg, bodyIndex) => {
+      const entries = [];
+      if (bodyMsg.shapes.length === 0) {
+        const axes = makeInstancedAxisPlaceholders(batchMsg.count);
+        for (const entry of axes) {
+          root.add(entry.mesh);
+          entries.push(entry);
+        }
+      } else {
+        for (const shape of bodyMsg.shapes) {
+          addInstancedShape(root, entries, shape, batchMsg.count, id, (created) => {
+            updateModelBatchBodyEntries(batch, bodyIndex, created);
+          });
+        }
+      }
+      return { name: bodyMsg.name, entries };
+    });
+    scene.add(root);
+    return batch;
+  });
+
+  objectBatchGroups = (message.objectBatches || []).map((batchMsg) => {
+    const root = new THREE.Group();
+    root.name = batchMsg.name;
+    const batch = {
+      root,
+      name: batchMsg.name,
+      count: batchMsg.count,
+      entries: [],
+      lastPoses: null,
+      lastScales: null,
+      lastColors: null,
+    };
+    if (batchMsg.shapes.length === 0) {
+      const axes = makeInstancedAxisPlaceholders(batchMsg.count);
+      for (const entry of axes) {
+        root.add(entry.mesh);
+        batch.entries.push(entry);
+      }
+    } else {
+      for (const shape of batchMsg.shapes) {
+        addInstancedShape(root, batch.entries, shape, batchMsg.count, id, (created) => {
+          updateObjectBatchEntries(batch, created);
+        });
+      }
+    }
+    scene.add(root);
+    return batch;
+  });
+
   buildingScene = false;
-  const bodyCount = modelGroups.reduce((count, model) => count + model.bodies.length, 0);
-  statusEl.textContent = `connected - ${modelGroups.length} models, ${bodyCount} bodies, ${objectGroups.length} objects`;
+  const parts = [];
+  if (modelGroups.length > 0) {
+    const bodyCount = modelGroups.reduce((n, m) => n + m.bodies.length, 0);
+    parts.push(`${modelGroups.length} models, ${bodyCount} bodies`);
+  }
+  if (objectGroups.length > 0) {
+    parts.push(`${objectGroups.length} objects`);
+  }
+  if (modelBatchGroups.length > 0) {
+    const totalInst = modelBatchGroups.reduce((n, b) => n + b.count, 0);
+    parts.push(`${modelBatchGroups.length} model batch (${totalInst} instanced)`);
+  }
+  if (objectBatchGroups.length > 0) {
+    const totalInst = objectBatchGroups.reduce((n, b) => n + b.count, 0);
+    parts.push(`${objectBatchGroups.length} object batch (${totalInst} instanced)`);
+  }
+  statusEl.textContent = parts.length > 0 ? `connected - ${parts.join(", ")}` : "connected";
   maybeFinishLoading(id);
 }
 
@@ -464,12 +1072,505 @@ function applyFrame(message) {
     group.quaternion.set(p[3], p[4], p[5], p[6]);
   }
   frameReceived = true;
+  needsRender = true;
   maybeFinishLoading(sceneId);
+}
+
+function applyBatchFrame(buffer) {
+  if (buffer.byteLength < 16) {
+    return;
+  }
+  const view = new DataView(buffer);
+  const magic = view.getUint32(0, true);
+  if (magic !== 0x49545241) { // 'A','R','T','I'
+    return;
+  }
+  const version = view.getUint32(4, true);
+  if (version !== 1) {
+    return;
+  }
+  const numModelBatches = view.getUint32(8, true);
+  const numObjectBatches = view.getUint32(12, true);
+  let byteOffset = 16;
+
+  for (let m = 0; m < numModelBatches; ++m) {
+    if (byteOffset + 16 > buffer.byteLength) {
+      return;
+    }
+    const index = view.getUint32(byteOffset, true);
+    const count = view.getUint32(byteOffset + 4, true);
+    const numBodies = view.getUint32(byteOffset + 8, true);
+    const flags = view.getUint32(byteOffset + 12, true);
+    byteOffset += 16;
+
+    const poseFloats = count * numBodies * 7;
+    const poseBytes = poseFloats * 4;
+    if (byteOffset + poseBytes > buffer.byteLength) {
+      return;
+    }
+    const poses = new Float32Array(buffer, byteOffset, poseFloats);
+    byteOffset += poseBytes;
+
+    let colors = null;
+    if ((flags & 1) !== 0) {
+      const colorFloats = count * 4;
+      const colorBytes = colorFloats * 4;
+      if (byteOffset + colorBytes > buffer.byteLength) {
+        return;
+      }
+      colors = new Float32Array(buffer, byteOffset, colorFloats);
+      byteOffset += colorBytes;
+    }
+
+    const batch = modelBatchGroups[index];
+    if (!batch || batch.count !== count || batch.numBodies !== numBodies) {
+      continue;
+    }
+    batch.lastPoses = poses;
+    batch.lastColors = colors;
+    for (let b = 0; b < numBodies; ++b) {
+      updateModelBatchBodyEntries(batch, b, batch.bodies[b].entries);
+    }
+  }
+
+  for (let o = 0; o < numObjectBatches; ++o) {
+    if (byteOffset + 16 > buffer.byteLength) {
+      return;
+    }
+    const index = view.getUint32(byteOffset, true);
+    const count = view.getUint32(byteOffset + 4, true);
+    const flags = view.getUint32(byteOffset + 8, true);
+    byteOffset += 16;
+
+    const poseFloats = count * 7;
+    const poseBytes = poseFloats * 4;
+    if (byteOffset + poseBytes > buffer.byteLength) {
+      return;
+    }
+    const poses = new Float32Array(buffer, byteOffset, poseFloats);
+    byteOffset += poseBytes;
+
+    let scales = null;
+    if ((flags & 2) !== 0) {
+      const scaleFloats = count * 3;
+      const scaleBytes = scaleFloats * 4;
+      if (byteOffset + scaleBytes > buffer.byteLength) {
+        return;
+      }
+      scales = new Float32Array(buffer, byteOffset, scaleFloats);
+      byteOffset += scaleBytes;
+    }
+
+    let colors = null;
+    if ((flags & 1) !== 0) {
+      const colorFloats = count * 4;
+      const colorBytes = colorFloats * 4;
+      if (byteOffset + colorBytes > buffer.byteLength) {
+        return;
+      }
+      colors = new Float32Array(buffer, byteOffset, colorFloats);
+      byteOffset += colorBytes;
+    }
+
+    const batch = objectBatchGroups[index];
+    if (!batch || batch.count !== count) {
+      continue;
+    }
+    batch.lastPoses = poses;
+    batch.lastScales = scales;
+    batch.lastColors = colors;
+    updateObjectBatchEntries(batch, batch.entries);
+  }
+
+  batchFrameReceived = true;
+  needsRender = true;
+  maybeFinishLoading(sceneId);
+}
+
+// ---------------------------------------------------------------------------
+// Screenshot & Video Capture (UI + API)
+// ---------------------------------------------------------------------------
+let activeRecording = null; // { source: 'ui' | 'api', recordingId, recorder, stream, chunks, mimeType, startedAt, timerId, sizeOverride }
+let sizeOverride = null;
+
+function applyCanvasSize(width, height, pixelRatio) {
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(pixelRatio);
+  renderer.setSize(width, height, false);
+}
+
+function restoreCanvasSize() {
+  renderer.setPixelRatio(window.devicePixelRatio);
+  renderer.setSize(window.innerWidth, window.innerHeight, true);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+}
+
+function timestampSuffix() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function formatDuration(ms) {
+  const totalSec = Math.floor(ms / 1000);
+  const m = String(Math.floor(totalSec / 60)).padStart(2, "0");
+  const s = String(totalSec % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+function selectRecordingMimeType(preferred) {
+  if (typeof MediaRecorder === "undefined") {
+    return null;
+  }
+  const candidates = [];
+  if (preferred) {
+    candidates.push(preferred);
+    if (preferred === "video/mp4") {
+      candidates.push("video/mp4;codecs=avc1.42E01E", "video/mp4;codecs=avc1");
+    } else if (preferred === "video/webm") {
+      candidates.push("video/webm;codecs=vp9", "video/webm;codecs=vp8");
+    }
+  }
+  candidates.push(
+    "video/webm;codecs=vp9",
+    "video/webm;codecs=vp8",
+    "video/webm",
+    "video/mp4;codecs=avc1.42E01E",
+    "video/mp4",
+  );
+  for (const type of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(type)) {
+        return type;
+      }
+    } catch (_) {
+      // ignore invalid mime probe
+    }
+  }
+  return "";
+}
+
+function extensionForMime(mimeType) {
+  const lower = (mimeType || "").toLowerCase();
+  if (lower.includes("mp4")) {
+    return "mp4";
+  }
+  return "webm";
+}
+
+function captureScreenshotBlob({ width = 0, height = 0, format = "png", quality = 0.92 } = {}) {
+  const mime = format === "jpeg" ? "image/jpeg" : (format === "webp" ? "image/webp" : "image/png");
+  return new Promise((resolve, reject) => {
+    const customSize = width > 0 && height > 0 && !sizeOverride;
+    if (customSize) {
+      applyCanvasSize(width, height, 1);
+    }
+    controls.update();
+    renderer.render(scene, camera);
+    renderer.domElement.toBlob((blob) => {
+      if (customSize) {
+        restoreCanvasSize();
+        needsRender = true;
+      }
+      if (!blob) {
+        reject(new Error("canvas.toBlob returned null"));
+        return;
+      }
+      resolve({ blob, mimeType: blob.type || mime });
+    }, mime, quality);
+  });
+}
+
+function updateRecordButtonUI() {
+  if (!activeRecording) {
+    btnRecord.classList.remove("recording");
+    btnRecord.disabled = false;
+    recLabel.textContent = "Record";
+    return;
+  }
+  btnRecord.classList.add("recording");
+  const elapsed = formatDuration(Date.now() - activeRecording.startedAt);
+  if (activeRecording.source === "api") {
+    btnRecord.disabled = true;
+    recLabel.textContent = `REC API ${elapsed}`;
+  } else {
+    btnRecord.disabled = false;
+    recLabel.textContent = `Stop ${elapsed}`;
+  }
+}
+
+function startRecordingSession({ source, recordingId = null, width = 0, height = 0, fps = 30, bitrate = 8000000, mimeType = "" }) {
+  if (activeRecording) {
+    throw new Error("recording is already in progress");
+  }
+  if (typeof MediaRecorder === "undefined" || typeof renderer.domElement.captureStream !== "function") {
+    throw new Error("MediaRecorder / captureStream is not supported in this browser");
+  }
+  const chosenMime = selectRecordingMimeType(mimeType);
+  if (chosenMime === null) {
+    throw new Error("MediaRecorder is not available");
+  }
+  const useCustomSize = width > 0 && height > 0;
+  if (useCustomSize) {
+    sizeOverride = { width, height };
+    applyCanvasSize(width, height, 1);
+  }
+  const stream = renderer.domElement.captureStream(fps);
+  const recorderOptions = { videoBitsPerSecond: bitrate };
+  if (chosenMime) {
+    recorderOptions.mimeType = chosenMime;
+  }
+  const recorder = new MediaRecorder(stream, recorderOptions);
+  const chunks = [];
+  recorder.ondataavailable = (event) => {
+    if (event.data && event.data.size > 0) {
+      chunks.push(event.data);
+    }
+  };
+
+  recorder.start(100);
+  // Push one initial frame immediately so very short recordings still contain video data.
+  controls.update();
+  renderer.render(scene, camera);
+  const track = stream.getVideoTracks()[0];
+  if (track && typeof track.requestFrame === "function") {
+    track.requestFrame();
+  }
+
+  const session = {
+    source,
+    recordingId,
+    recorder,
+    stream,
+    chunks,
+    mimeType: recorder.mimeType || chosenMime || "video/webm",
+    startedAt: Date.now(),
+    timerId: null,
+    useCustomSize,
+  };
+  session.timerId = setInterval(updateRecordButtonUI, 250);
+  activeRecording = session;
+  needsRender = true;
+  updateRecordButtonUI();
+  return session;
+}
+
+function nextAnimationFrame() {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+function stopRecordingSession() {
+  const session = activeRecording;
+  if (!session) {
+    return Promise.reject(new Error("no recording is in progress"));
+  }
+  activeRecording = null;
+  if (session.timerId !== null) {
+    clearInterval(session.timerId);
+  }
+  updateRecordButtonUI();
+
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      for (const track of session.stream.getTracks()) {
+        track.stop();
+      }
+      if (session.useCustomSize) {
+        sizeOverride = null;
+        restoreCanvasSize();
+        needsRender = true;
+      }
+    };
+    session.recorder.onerror = (event) => {
+      cleanup();
+      reject(new Error(event?.error?.message || "MediaRecorder error"));
+    };
+    session.recorder.onstop = () => {
+      const mimeType = session.recorder.mimeType || session.mimeType || "video/webm";
+      const blob = new Blob(session.chunks, { type: mimeType });
+      cleanup();
+      resolve({ blob, mimeType });
+    };
+
+    // Render inside rAF so the browser compositor commits at least two WebGL frames
+    // to captureStream before stopping MediaRecorder.
+    (async () => {
+      const track = session.stream.getVideoTracks()[0];
+      for (let i = 0; i < 2; ++i) {
+        await nextAnimationFrame();
+        controls.update();
+        renderer.render(scene, camera);
+        if (track && typeof track.requestFrame === "function") {
+          track.requestFrame();
+        }
+      }
+      await nextAnimationFrame();
+      if (session.recorder.state !== "inactive") {
+        try {
+          session.recorder.requestData();
+        } catch (_) {
+          // ignore if unsupported in current state
+        }
+        session.recorder.stop();
+      } else {
+        const mimeType = session.recorder.mimeType || session.mimeType || "video/webm";
+        const blob = new Blob(session.chunks, { type: mimeType });
+        cleanup();
+        resolve({ blob, mimeType });
+      }
+    })();
+  });
+}
+
+async function uploadCapture(requestId, body, contentType, errorMessage = null) {
+  if (!readyToken) {
+    return;
+  }
+  const headers = { "Content-Type": contentType || "application/octet-stream" };
+  if (errorMessage) {
+    headers["X-Capture-Error"] = String(errorMessage).replace(/[\r\n]+/g, " ");
+  }
+  await fetch(
+    `/capture?token=${encodeURIComponent(readyToken)}&id=${encodeURIComponent(requestId)}`,
+    { method: "POST", headers, body: body || new Uint8Array(0), cache: "no-store" },
+  );
+}
+
+async function handleCommand(message) {
+  if (message.command === "reset_camera") {
+    userCameraOverride = false;
+    fitCameraToScene();
+    renderer.render(scene, camera);
+    return;
+  }
+  if (message.command === "screenshot") {
+    try {
+      const { blob, mimeType } = await captureScreenshotBlob({
+        width: message.width || 0,
+        height: message.height || 0,
+        format: message.format || "png",
+        quality: message.quality ?? 0.92,
+      });
+      await uploadCapture(message.id, blob, mimeType);
+    } catch (error) {
+      await uploadCapture(message.id, new Uint8Array(0), "text/plain", error?.message || "screenshot failed");
+    }
+    return;
+  }
+  if (message.command === "start_recording") {
+    try {
+      const session = startRecordingSession({
+        source: "api",
+        recordingId: message.recordingId,
+        width: message.width || 0,
+        height: message.height || 0,
+        fps: message.fps || 30,
+        bitrate: message.bitrate || 8000000,
+        mimeType: message.mimeType || "",
+      });
+      await uploadCapture(message.id, new TextEncoder().encode("ok"), session.mimeType);
+    } catch (error) {
+      await uploadCapture(message.id, new Uint8Array(0), "text/plain", error?.message || "start_recording failed");
+    }
+    return;
+  }
+  if (message.command === "stop_recording") {
+    try {
+      const { blob, mimeType } = await stopRecordingSession();
+      await uploadCapture(message.id, blob, mimeType);
+    } catch (error) {
+      await uploadCapture(message.id, new Uint8Array(0), "text/plain", error?.message || "stop_recording failed");
+    }
+  }
+}
+
+function parseSelectedResolution() {
+  const [w, h] = optRes.value.split("x").map((v) => parseInt(v, 10) || 0);
+  return { width: w, height: h };
+}
+
+btnScreenshot.addEventListener("click", async () => {
+  const format = optImgFmt.value;
+  const { width, height } = parseSelectedResolution();
+  try {
+    const { blob } = await captureScreenshotBlob({ width, height, format, quality: 0.92 });
+    const ext = format === "jpeg" ? "jpg" : format;
+    triggerDownload(blob, `articulus-${timestampSuffix()}.${ext}`);
+    showToast(`Saved screenshot (.${ext})`);
+  } catch (error) {
+    showToast(`Screenshot failed: ${error.message}`);
+  }
+});
+
+btnRecord.addEventListener("click", async () => {
+  if (activeRecording) {
+    if (activeRecording.source === "api") {
+      return;
+    }
+    try {
+      const { blob, mimeType } = await stopRecordingSession();
+      const ext = extensionForMime(mimeType);
+      triggerDownload(blob, `articulus-${timestampSuffix()}.${ext}`);
+      showToast(`Saved video (.${ext})`);
+    } catch (error) {
+      showToast(`Recording failed: ${error.message}`);
+    }
+    return;
+  }
+  const { width, height } = parseSelectedResolution();
+  const fps = parseInt(optFps.value, 10) || 30;
+  const bitrate = parseInt(optBitrate.value, 10) || 8000000;
+  try {
+    startRecordingSession({ source: "ui", width, height, fps, bitrate });
+    showToast("Recording started");
+  } catch (error) {
+    showToast(`Could not record: ${error.message}`);
+  }
+});
+
+btnSettings.addEventListener("click", () => {
+  settingsPanel.classList.toggle("open");
+});
+
+btnFit.addEventListener("click", () => {
+  userCameraOverride = false;
+  fitCameraToScene();
+  settingsPanel.classList.remove("open");
+});
+
+function applyCameraMessage(message) {
+  userCameraOverride = true;
+  if (Array.isArray(message.position) && message.position.length === 3) {
+    camera.position.set(message.position[0], message.position[1], message.position[2]);
+  }
+  if (Array.isArray(message.target) && message.target.length === 3) {
+    controls.target.set(message.target[0], message.target[1], message.target[2]);
+  }
+  if (typeof message.fov === "number" && message.fov > 0 && message.fov < 180) {
+    camera.fov = message.fov;
+    camera.updateProjectionMatrix();
+  }
+  controls.update();
+  renderer.render(scene, camera);
 }
 
 function connect() {
   const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
   const socket = new WebSocket(url);
+  socket.binaryType = "arraybuffer";
   socket.onopen = () => { statusEl.textContent = "connected"; };
   socket.onclose = () => {
     statusEl.textContent = "disconnected - retrying...";
@@ -477,6 +1578,10 @@ function connect() {
   };
   socket.onerror = () => socket.close();
   socket.onmessage = (event) => {
+    if (event.data instanceof ArrayBuffer) {
+      applyBatchFrame(event.data);
+      return;
+    }
     let message;
     try {
       message = JSON.parse(event.data);
@@ -488,22 +1593,38 @@ function connect() {
       buildScene(message);
     } else if (message.type === "frame") {
       applyFrame(message);
+    } else if (message.type === "camera") {
+      applyCameraMessage(message);
+    } else if (message.type === "command") {
+      handleCommand(message);
     }
   };
 }
 connect();
 
 window.addEventListener("resize", () => {
+  if (sizeOverride) {
+    return;
+  }
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  needsRender = true;
 });
 
-window.__articulusViewer = { THREE, scene, camera, controls, renderer, ground, grid, fitCameraToScene };
+window.__articulusViewer = {
+  THREE, scene, camera, controls, renderer, ground, grid, fitCameraToScene,
+  captureScreenshotBlob, startRecordingSession, stopRecordingSession,
+  get modelBatchGroups() { return modelBatchGroups; },
+  get objectBatchGroups() { return objectBatchGroups; },
+};
 
 renderer.setAnimationLoop(() => {
-  controls.update();
-  renderer.render(scene, camera);
+  const moved = controls.update();
+  if (needsRender || moved || activeRecording !== null) {
+    needsRender = false;
+    renderer.render(scene, camera);
+  }
 });
 </script>
 </body>
