@@ -1,0 +1,96 @@
+name: macOS
+
+# Separate from ci.yml because GitHub-hosted Apple Silicon runners frequently time out in queue
+# under capacity pressure (which cancels the job before acquisition and fails the workflow).
+# Runs nightly during off-peak UTC hours, on manual dispatch, and on PRs labeled `macos`.
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  pull_request:
+    types: [labeled, synchronize, reopened]
+  workflow_dispatch:
+
+concurrency:
+  # Use a per-run group when this event will skip the job so adding an unrelated PR label never
+  # cancels an active macOS run on the same PR.
+  group: >-
+    ${{ github.workflow }}-${{
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && github.event.label.name == 'macos') ||
+       (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'macos')))
+      && github.ref || github.run_id
+    }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CCACHE_NOHASHDIR: "1"
+  CCACHE_COMPRESS: "1"
+  CCACHE_MAXSIZE: 500M
+
+jobs:
+  macos:
+    name: macos (arm64)
+    runs-on: macos-latest
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'macos') ||
+      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'macos'))
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja and ccache
+        run: |
+          brew install ninja ccache
+          echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-macos-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('include/**', 'src/**', 'python/**', 'third_party/**', 'tests/**', 'examples/**', 'benchmarks/**', 'CMakeLists.txt', 'cmake/**', 'pyproject.toml') }}
+          restore-keys: |
+            ccache-macos-${{ runner.os }}-${{ runner.arch }}-
+      - name: Configure (C++)
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: >-
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DARTICULUS_DEPENDENCY_MODE=FETCH
+          -DARTICULUS_ENABLE_NATIVE_ARCHITECTURE=OFF
+          -DARTICULUS_ENABLE_SLEEF=OFF
+          -DARTICULUS_WARNINGS_AS_ERRORS=ON
+          -DARTICULUS_BUILD_VIEWER=ON
+          -DARTICULUS_BUILD_EXAMPLES=ON
+          -DARTICULUS_BUILD_BENCHMARKS=ON
+      - name: Build (C++)
+        run: |
+          ccache --zero-stats
+          cmake --build build
+          ccache --show-stats
+      - name: Test (C++)
+        run: ctest --test-dir build --output-on-failure --parallel 4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install PyTorch and JAX (CPU)
+        run: |
+          python -m pip install torch "jax>=0.4.35"
+      - name: Install Articulus (Python)
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          ccache --zero-stats
+          python -m pip install ".[test]" \
+            -Ccmake.define.ARTICULUS_ENABLE_NATIVE_ARCHITECTURE=OFF \
+            -Ccmake.define.ARTICULUS_ENABLE_SLEEF=OFF \
+            -Ccmake.define.ARTICULUS_WARNINGS_AS_ERRORS=ON
+          ccache --show-stats
+      # From another directory, so the tests import the installed package and not python/articulus.
+      - name: Test (Python)
+        working-directory: python/tests
+        run: python -m pytest .
